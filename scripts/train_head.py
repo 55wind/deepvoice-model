@@ -77,13 +77,14 @@ def logmel_batch(paths: list[Path], n_mels: int = 80,
         w = np.asarray(w)
         if w.ndim > 1:
             w = w.mean(axis=1)
+        # 파일당 **항상 segs_per_file 개**를 만든다. 개수가 파일마다 다르면
+        # 검증에서 파일 단위로 되돌릴 때 reshape 가 깨진다.
         if len(w) < SEG:
-            segs = [np.tile(w, SEG // max(len(w), 1) + 1)[:SEG]]
+            w = np.tile(w, SEG // max(len(w), 1) + 1)[:SEG]
+        if len(w) == SEG:
+            segs = [w] * segs_per_file
         else:
-            # 파일당 여러 세그먼트. 4초짜리 가운데 한 토막만 보면
-            # 1분 파일의 대부분을 버리게 된다.
-            n_seg = min(segs_per_file, max(1, len(w) // SEG))
-            starts = np.linspace(0, len(w) - SEG, n_seg).astype(int)
+            starts = np.linspace(0, len(w) - SEG, segs_per_file).astype(int)
             segs = [w[s:s + SEG] for s in starts]
         variants = list(segs)
         for _ in range(aug_rounds):
