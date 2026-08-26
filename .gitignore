@@ -80,3 +80,4 @@ submit/model/*        # 제출용 가중치 (용량)
 !data/README.md       # data/ 는 통째로 무시하되 안내 문서만 추적
 data/external        # E:\dacon236749_data 로 걸린 junction
 .pip-cache/
+.venv-ace/
