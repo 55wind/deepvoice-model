@@ -1,0 +1,17 @@
+# Normalize text line endings inside the repo, check out native on Windows.
+* text=auto
+
+# Keep these binary — never line-ending-converted, never diffed as text.
+*.wav   binary
+*.mp3   binary
+*.flac  binary
+*.npy   binary
+*.npz   binary
+*.pth   binary
+*.pt    binary
+*.ckpt  binary
+*.onnx  binary
+*.safetensors binary
+
+# Shell scripts must stay LF even on Windows.
+*.sh    text eol=lf

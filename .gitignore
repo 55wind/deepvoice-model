@@ -1,0 +1,73 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# --- Virtual envs ---
+.venv/
+venv/
+env/
+ENV/
+conda-meta/
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+*.nbconvert.ipynb
+
+# --- IDE / OS ---
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# --- Secrets / config ---
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+credentials.json
+
+# --- ML artifacts (too large for git; use LFS or external storage) ---
+checkpoints/
+runs/
+logs/
+outputs/
+wandb/
+mlruns/
+lightning_logs/
+*.ckpt
+*.pth
+*.pt
+*.bin
+*.safetensors
+*.onnx
+*.h5
+*.pkl
+*.npz
+
+# --- Audio / dataset ---
+data/
+datasets/
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.m4a
+*.npy
+!tests/fixtures/**
+
+# --- Caches ---
+.cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
