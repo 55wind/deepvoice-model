@@ -1,5 +1,10 @@
-# 평가 서버 기본 설치 패키지(torch, torchaudio, librosa, soundfile, soxr,
-# transformers, demucs, panns-inference 등)는 여기에 다시 적지 않는다.
-# 버전이 어긋나면 설치 오류로 처리된다. (COMPETITION.md의 목록 참고)
+# 비워 둔다. 이 제출물은 평가 서버 기본 설치 패키지만 사용한다.
 #
-# 추가로 필요한 패키지만 여기에 pin 해서 넣을 것. 인터넷은 설치 단계에서만 열린다.
+# 사용하는 것: torch, numpy, librosa, soundfile, soxr, panns-inference
+# 전부 평가 서버에 이미 깔려 있다 (COMPETITION.md 의 목록 참고).
+#
+# 여기에 다시 적으면 버전이 어긋나 '설치 오류'가 날 수 있다.
+# 참고로 공식 베이스라인은 matplotlib==3.9.2 를 적어 두었는데,
+# 서버 기본값은 3.10.8 이라 굳이 따라 할 이유가 없다.
+#
+# 추가 패키지가 정말 필요해질 때만 여기에 pin 한다.

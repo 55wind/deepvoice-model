@@ -1,0 +1,12 @@
+PANNs (Large-Scale Pretrained Audio Neural Networks)
+  checkpoint : Cnn14_mAP=0.431.pth
+  source     : qiuqiangkong/audioset_tagging_cnn  (panns_inference)
+  license    : Apache-2.0
+  paper      : Kong et al., "PANNs: Large-Scale Pretrained Audio Neural Networks
+               for Audio Pattern Recognition", IEEE/ACM TASLP 2020
+
+class_labels_indices.csv 는 AudioSet 온톨로지(Google, CC BY 4.0)에서 온 것이다.
+component_labels.json 은 DACON 공식 베이스라인이 제공한 voice/music 라벨 그룹이다.
+
+이 제출물은 비상업 라이선스 자산을 포함하지 않는다.
+DF-Arena 1B(Non-Commercial)는 의도적으로 사용하지 않았다. docs/baseline_analysis.md §4 참고.

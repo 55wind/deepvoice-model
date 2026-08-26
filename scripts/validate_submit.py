@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import re
 import shutil
 import subprocess
 import sys
@@ -113,6 +114,38 @@ def check_csv(out_csv: Path, n_inputs: int, sample_src: Path) -> None:
         ok("모든 확률이 0~1")
 
 
+def check_time_budget(stdout: str, elapsed: float, n_inputs: int) -> None:
+    """1,200개 환산 시간.
+
+    모델 로딩은 파일 수와 무관한 고정비용이다. 더미 3개로 전체 경과시간을 400배
+    하면 로딩비용도 400배가 되어 실제와 완전히 다른 값이 나온다. script.py 가
+    남기는 TIMING 줄에서 고정비용과 파일당 비용을 분리해 쓴다.
+    """
+    m = re.search(r"TIMING load=([\d.]+)s infer=([\d.]+)s files=(\d+) "
+                  r"per_file=([\d.]+)s", stdout)
+    if not m:
+        print("        TIMING 줄을 찾지 못했다. 전체 경과시간으로 대략만 본다")
+        if n_inputs:
+            projected = elapsed / n_inputs * EVAL_FILE_COUNT
+            print(f"        (참고) 단순 환산 {projected / 60:.1f}분 "
+                  f"— 로딩비용이 과대반영된 값이다")
+        return
+
+    load_s, _, files, per_file = float(m[1]), float(m[2]), int(m[3]), float(m[4])
+    projected = load_s + per_file * EVAL_FILE_COUNT
+    pct = projected / EVAL_TIME_BUDGET_S * 100
+    print(f"        고정(모델 로딩) {load_s:.1f}s + 파일당 {per_file:.3f}s x 1,200")
+    msg = f"1,200개 환산 {projected / 60:.1f}분 (예산의 {pct:.0f}%)"
+    if projected < EVAL_TIME_BUDGET_S:
+        ok(msg)
+    else:
+        fail(msg + " — 60분 초과")
+
+    if files < 10:
+        print(f"        주의: 표본이 {files}개뿐이라 파일당 비용 추정이 거칠다")
+    print("        로컬이 CPU 라면 평가 서버(L4 GPU)에서는 더 빠르다. 보수적 추정이다.")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("zip", nargs="?", default=str(ROOT / "dist" / "submit.zip"))
@@ -177,15 +210,7 @@ def main() -> int:
 
         print()
         print("[4] 시간 예산")
-        if n_inputs:
-            projected = elapsed / n_inputs * EVAL_FILE_COUNT
-            pct = projected / EVAL_TIME_BUDGET_S * 100
-            msg = f"1,200개 환산 {projected / 60:.1f}분 (예산의 {pct:.0f}%)"
-            if projected < EVAL_TIME_BUDGET_S:
-                ok(msg)
-            else:
-                fail(msg + " — 60분 초과")
-            print("        더미 3개 기준 환산은 모델 로딩 비용이 과대반영된다.")
+        check_time_budget(proc.stdout or "", elapsed, n_inputs)
     finally:
         if args.keep:
             print(f"\n샌드박스 보존: {sandbox}")
