@@ -100,3 +100,38 @@ DF-Arena 1B(비상업)를 빼기로 한 결정의 현재 비용은 **총점 약 
 | Apache-2.0 백본 자체 학습 | 현재 0.549 | 없음. 단 ADS 0.666 을 스스로 넘어야 함 |
 
 토크 게시판 문의의 우선순위가 올라갔다. 답변 하나가 총점 0.15 를 좌우한다.
+
+---
+
+## 다음 세션 시작점 (2026-08-27 00:0x 기준)
+
+### 상태
+- 제출 1회차: Score 0.54893 (ADS 0.5 / CPS 0.98932), 50위
+- 제출 2회차: 공식 베이스라인(`E:\dacon236749_data\raw\dacon-open\baseline_submit.zip`) 업로드함.
+  ADS 0.666 / Score 0.70 근처 예상. 결과는 리더보드에서 확인할 것
+- ASVspoof 2019 LA: 235MB / 7,290MB 받는 중 (이어받기 가능)
+- AI Hub 3종 확보 완료 (전화음성 101GB / K-pop 71GB / 국악 19GB), 무결성 확인됨
+- 정규화 파이프라인 실데이터 검증 완료 (국악 300 + 전화음성 53 → pool_manifest)
+
+### 아침에 할 것 (순서대로)
+
+1. 다운로드 이어받기 — 세션이 끊겼으면 다시 걸어야 한다
+   ```
+   python scripts/fetch_data.py --name asvspoof2019-la
+   ```
+2. 받아지면 해제 + 정규화
+   ```
+   python scripts/normalize_audio.py --name asvspoof2019-la --workers 6
+   ```
+   → 여기서 처음으로 **FAKE 라벨 데이터**가 생긴다. ADS 작업의 시작점이다.
+3. 학습용 torch 를 CUDA 빌드로 교체 (현재 CPU 전용)
+   ```
+   pip install --index-url https://download.pytorch.org/whl/cu128 torch==2.7.1 torchaudio==2.7.1
+   ```
+4. wav2vec2-xls-r-1b(Apache-2.0) 동결 → 특징 캐싱 → 헤드 학습 (3080 10GB 제약)
+5. 음악 축 우선 — 총점 27%, 베이스라인이 구조적으로 약한 곳
+
+### 잊지 말 것
+- 토크 게시판 라이선스 문의 (문구는 docs/baseline_analysis.md §4). 총점 0.15 가 걸려 있다
+- CPS 는 끝났다. 더 손대지 말 것
+- C: 에 아무것도 쓰지 않는다. 데이터는 E:, 코드는 D:
