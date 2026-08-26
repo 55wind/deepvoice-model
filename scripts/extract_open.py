@@ -79,7 +79,11 @@ def main() -> int:
             header = next(reader)
             first = next(reader, None)
         print()
-        print(f"sample_submission.csv: {sample.relative_to(ROOT)}")
+        try:
+            shown = sample.resolve().relative_to(ROOT)
+        except ValueError:
+            shown = sample          # --dest 가 ROOT 밖이면 절대경로 그대로
+        print(f"sample_submission.csv: {shown}")
         print(f"  컬럼 ({len(header)}): {header}")
         if first:
             print(f"  첫 행:        {first}")
