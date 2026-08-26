@@ -56,7 +56,8 @@ def load_split(split: str) -> tuple[list[Path], np.ndarray, list[dict]]:
 
 
 def logmel_batch(paths: list[Path], n_mels: int = 80,
-                 aug_rounds: int = 0, seed: int = 0) -> np.ndarray:
+                 aug_rounds: int = 0, seed: int = 0,
+                 segs_per_file: int = 1) -> np.ndarray:
     """세그먼트 하나를 잘라 log-mel 로. (N, n_mels, T)
 
     aug_rounds > 0 이면 증강본을 그만큼 더 만들어 이어 붙인다.
@@ -77,13 +78,16 @@ def logmel_batch(paths: list[Path], n_mels: int = 80,
         if w.ndim > 1:
             w = w.mean(axis=1)
         if len(w) < SEG:
-            w = np.tile(w, SEG // max(len(w), 1) + 1)[:SEG]
+            segs = [np.tile(w, SEG // max(len(w), 1) + 1)[:SEG]]
         else:
-            s = (len(w) - SEG) // 2
-            w = w[s:s + SEG]
-        variants = [w]
+            # 파일당 여러 세그먼트. 4초짜리 가운데 한 토막만 보면
+            # 1분 파일의 대부분을 버리게 된다.
+            n_seg = min(segs_per_file, max(1, len(w) // SEG))
+            starts = np.linspace(0, len(w) - SEG, n_seg).astype(int)
+            segs = [w[s:s + SEG] for s in starts]
+        variants = list(segs)
         for _ in range(aug_rounds):
-            variants.append(aug(w, rng))
+            variants.extend(aug(s, rng) for s in segs)
         for v in variants:
             m = librosa.feature.melspectrogram(y=v, sr=SR, n_fft=1024,
                                                hop_length=256, n_mels=n_mels)
@@ -111,7 +115,7 @@ class Head:
         )
 
 
-def evaluate(model, X, y, device) -> dict:
+def evaluate(model, X, y, device, n_segs: int = 1) -> dict:
     import torch
     from deepvoice.metrics import competition_score
 
@@ -120,8 +124,12 @@ def evaluate(model, X, y, device) -> dict:
     with torch.inference_mode():
         for i in range(0, len(X), 64):
             xb = torch.from_numpy(X[i:i + 64]).unsqueeze(1).to(device)
-            preds.append(torch.sigmoid(model(xb)).cpu().numpy())
+            preds.append(model(xb).float().cpu().numpy())   # 로짓
     p = np.concatenate(preds)
+    if n_segs > 1:
+        # 추론과 동일하게 **로짓을 평균한 뒤** sigmoid 한다.
+        p = p.reshape(len(y), n_segs, -1).mean(axis=1)
+    p = 1.0 / (1.0 + np.exp(-p))
     r = competition_score(
         file_fake_true=y[:, 0], file_fake_pred=p[:, 0],
         voice_fake_true=y[:, 1], voice_fake_pred=p[:, 1],
@@ -141,6 +149,9 @@ def main() -> int:
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--n-mels", type=int, default=80)
     ap.add_argument("--device", default="auto")
+    ap.add_argument("--segs", type=int, default=1,
+                    help="파일당 세그먼트 수. 늘리면 학습 표본이 배로 늘고 "
+                         "파일 전체를 보게 된다")
     ap.add_argument("--aug", type=int, default=0,
                     help="학습셋 증강 배수. 1이면 원본+증강본 2배가 된다")
     args = ap.parse_args()
@@ -157,10 +168,12 @@ def main() -> int:
     print(f"train {len(tr_paths):,} / val {len(va_paths):,}")
 
     t0 = time.time()
-    Xtr = logmel_batch(tr_paths, args.n_mels, aug_rounds=args.aug, seed=7)
-    Xva = logmel_batch(va_paths, args.n_mels)          # 검증은 증강하지 않는다
-    if args.aug:
-        tr_y = np.repeat(tr_y, args.aug + 1, axis=0)   # 라벨도 같이 늘린다
+    Xtr = logmel_batch(tr_paths, args.n_mels, aug_rounds=args.aug, seed=7,
+                       segs_per_file=args.segs)
+    Xva = logmel_batch(va_paths, args.n_mels, segs_per_file=args.segs)
+    mult = args.segs * (args.aug + 1)
+    if mult > 1:
+        tr_y = np.repeat(tr_y, mult, axis=0)
     print(f"특징 추출 {time.time() - t0:.1f}s  shape {Xtr.shape}", flush=True)
 
     mu, sd = Xtr.mean(), Xtr.std() + 1e-6
@@ -172,6 +185,7 @@ def main() -> int:
     w = torch.from_numpy(LOSS_W).to(device)
     lossf = nn.BCEWithLogitsLoss(reduction="none")
 
+    n_va_files, n_segs = len(va_y), args.segs
     best, best_state = -1.0, None
     for ep in range(1, args.epochs + 1):
         model.train()
@@ -186,7 +200,7 @@ def main() -> int:
             loss.backward()
             opt.step()
             tot += float(loss) * len(b)
-        m = evaluate(model, Xva, va_y, device)
+        m = evaluate(model, Xva, va_y, device, n_segs=n_segs)
         flag = ""
         if m["score"] > best:
             best, best_state = m["score"], {k: v.cpu().clone()
