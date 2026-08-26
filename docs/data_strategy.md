@@ -108,11 +108,27 @@ Tier B로 내렸다. 이유는 §4.
 
 | 데이터셋 | 라이선스 | 규모 | 왜 |
 |---|---|---|---|
-| **FMA** ([mdeff/fma](https://github.com/mdeff/fma)) | 트랙별 CC (메타데이터 CC BY 4.0) | small 8GB / medium 22GB | 메타데이터의 트랙별 license 필드로 **CC BY / CC BY-SA / CC0 / PD만 필터링**해서 쓴다 |
-| **MUSAN** music | CC BY 4.0 | 42시간 | 장르 다양, 라이선스 단순 |
+| **MUSAN** music | CC BY 4.0 | 42시간 | 장르 다양, 라이선스 단순. RM 의 기본 공급원 |
+| **AI Hub 한국 음악** | AIHub-NIA | 71GB + 19GB | K-pop 루프, 국악 음원. §5 참고 |
+| ~~FMA~~ | 트랙별 CC | – | **실측 결과 89.4%가 NC/ND 라 제외했다.** 아래 |
 
-보컬 유무 필터가 필요하다. 태그만 믿지 말고 **demucs로 보컬 트랙을 분리해 에너지를
-재서** 무보컬 여부를 실제로 검증한다 (demucs는 평가 서버 기본 패키지이기도 하다).
+**FMA 는 기대만큼 쓸 수 없다.** `raw_tracks.csv` 109,727곡의 트랙별 라이선스를
+직접 세어 봤다 (2026-08-26, `scripts/filter_fma_license.py`).
+
+| 분류 | 곡수 | 비율 |
+|---|---:|---:|
+| Tier A (by / cc-zero / publicdomain) | 8,859 | 8.1% |
+| Tier B (by-sa) | 2,808 | 2.6% |
+| 사용 불가 (NC / ND / downloadonly) | 98,060 | **89.4%** |
+
+`fma_small`(8,000곡, 7.2GB)에서 쓸 수 있는 건 약 645곡, 30초 클립이니 약 5시간뿐이다.
+현재 회선(약 230KB/s)으로 7.2GB 받는 데 9시간 걸리는 걸 감안하면 가성비가 나쁘다.
+서양 장르 다양성은 MUSAN music(42시간)으로 충분히 커버되고, 정말 부족해지면
+그때 `fma_full`(93GB, 약 8,600곡)을 검토한다. 허용 목록은
+`scripts/filter_fma_license.py --tier A -o allow.csv` 로 뽑는다.
+
+보컬 유무 필터도 필요하다. 태그만 믿지 말고 **demucs 로 보컬 트랙을 분리해 에너지를
+재서** 무보컬 여부를 실제로 검증한다 (demucs 는 평가 서버 기본 패키지이기도 하다).
 
 ### AI 생성 음악 (FM)
 
