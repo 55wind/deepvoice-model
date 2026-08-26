@@ -43,9 +43,21 @@ VOCODER_SR = 24_000
 FIELDS = ["path", "dataset", "role", "license", "tier",
           "duration_s", "orig_sr", "orig_channels", "orig_format"]
 
-VOCODERS = {
-    # 이름: (HF repo, 라이선스)  — 전부 permissive 여야 한다
-    "vocos": ("charactr/vocos-mel-24khz", "MIT"),
+# 재합성 생성기. 전부 permissive 라이선스여야 한다 (docs/data_strategy.md §4).
+#   kind: "vocos"   mel 보코더
+#         "encodec" 신경 코덱 (인코드→양자화→디코드)
+GENERATORS = {
+    "vocos": dict(kind="vocos", repo="charactr/vocos-mel-24khz",
+                  sr=24_000, license="MIT",
+                  note="mel 보코더. 음성 학습"),
+    # MusicGen 은 EnCodec 토큰을 생성한 뒤 EnCodec 으로 디코드한다.
+    # 따라서 EnCodec 재합성은 실제 AI 음악/음성과 **최종단 아티팩트를 공유**한다.
+    "encodec24": dict(kind="encodec", repo="encodec_model_24khz",
+                      sr=24_000, license="MIT", bandwidth=6.0, channels=1,
+                      note="EnCodec 음성 코덱 (모노)"),
+    "encodec48": dict(kind="encodec", repo="encodec_model_48khz",
+                      sr=48_000, license="MIT", bandwidth=6.0, channels=2,
+                      note="EnCodec **음악** 코덱 (스테레오). 생성음악의 최종단"),
 }
 
 
@@ -68,7 +80,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--source", default="aihub-counsel-voice",
                     help="interim 아래의 원본 데이터셋 이름")
-    ap.add_argument("--vocoder", default="vocos", choices=sorted(VOCODERS))
+    ap.add_argument("--generator", "--vocoder", dest="generator",
+                    default="vocos", choices=sorted(GENERATORS))
     ap.add_argument("--limit", type=int, default=200)
     ap.add_argument("--out-name", default=None)
     args = ap.parse_args()
@@ -80,20 +93,43 @@ def main() -> int:
     if not files:
         sys.exit(f"{src_dir} 에 flac 이 없다")
 
-    repo, lic = VOCODERS[args.vocoder]
-    name = args.out_name or f"gen-{args.vocoder}-{args.source}"
+    cfg = GENERATORS[args.generator]
+    repo, lic, gsr = cfg["repo"], cfg["license"], cfg["sr"]
+    name = args.out_name or f"gen-{args.generator}-{args.source}"
     dst_dir = INTERIM / name
     dst_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"보코더 {args.vocoder} ({repo}, {lic})")
+    role = "FM" if any(k in args.source for k in ("gugak", "kpop", "music", "musan-music")) else "FS"
+    print(f"역할: {role} ({'가짜 음악' if role == 'FM' else '가짜 음성'})")
+    print(f"생성기 {args.generator} ({repo}, {lic}, {gsr}Hz) — {cfg['note']}")
     print(f"원본 {len(files)}개 @ {src_dir}")
     t0 = time.time()
 
     import torch
-    from vocos import Vocos
 
-    voc = Vocos.from_pretrained(repo)
-    voc.eval()
+    if cfg["kind"] == "vocos":
+        from vocos import Vocos
+        model = Vocos.from_pretrained(repo)
+        model.eval()
+
+        def resynth(x: torch.Tensor) -> np.ndarray:
+            with torch.inference_mode():
+                return model.decode(model.feature_extractor(x))[0].numpy()
+    else:
+        from encodec import EncodecModel
+        model = getattr(EncodecModel, repo)()
+        model.set_target_bandwidth(cfg["bandwidth"])
+        model.eval()
+        ch = cfg.get("channels", 1)
+
+        def resynth(x: torch.Tensor) -> np.ndarray:
+            # 인코드 → 양자화 → 디코드. 생성 모델의 최종단과 같은 경로다.
+            # 48kHz 모델은 스테레오 입력을 받으므로 모노를 복제해 넣고 평균으로 되돌린다.
+            xin = x.repeat(ch, 1) if ch > 1 else x
+            with torch.inference_mode():
+                y = model.decode(model.encode(xin[None]))
+            return y[0].mean(0).numpy()
+
     print(f"모델 로드 {time.time() - t0:.1f}s")
 
     rows, failed = [], 0
@@ -108,10 +144,8 @@ def main() -> int:
             if src_rms < 1e-5:
                 continue
 
-            x = torch.from_numpy(resample(wav, sr, VOCODER_SR))[None]
-            with torch.inference_mode():
-                y = voc.decode(voc.feature_extractor(x))
-            out = resample(y[0].numpy().astype(np.float32), VOCODER_SR, TARGET_SR)
+            x = torch.from_numpy(resample(wav, sr, gsr))[None]
+            out = resample(resynth(x).astype(np.float32), gsr, TARGET_SR)
 
             # 레벨을 원본에 맞춘다. 안 맞추면 "조용하면 가짜"가 학습된다.
             out_rms = rms(out)
@@ -127,7 +161,7 @@ def main() -> int:
             rows.append({
                 "path": f"{name}/{dst.name}",
                 "dataset": name,
-                "role": "FS",                      # 가짜 음성
+                "role": role,
                 "license": f"{lic} (vocoder) + AIHub-NIA (source audio)",
                 "tier": "A",
                 "duration_s": round(len(out) / TARGET_SR, 3),
