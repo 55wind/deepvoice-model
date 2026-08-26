@@ -69,13 +69,20 @@ TRACE_FIELDS = ["recipe", "mix_mode", "snr_db", "duration_s",
                 "voice_src", "music_src", "voice_dataset", "music_dataset", "max_tier"]
 
 
-def load_pool(split_frac: dict[str, float], seed: int) -> dict[str, list[dict]]:
+def load_pool(split_frac: dict[str, float], seed: int,
+              fake_datasets: set[str] | None = None) -> dict[str, list[dict]]:
     """role 별 파일 목록. 파일 단위로 split 을 갈라 누수를 막는다."""
     if not POOL.is_file():
         sys.exit(f"{POOL} 가 없다. 먼저 `python scripts/normalize_audio.py --all`")
     rows = list(csv.DictReader(POOL.open(encoding="utf-8")))
     by_role: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
+        # 생성기 홀드아웃: 가짜(FS/FM)를 특정 생성기로만 제한한다.
+        # 학습과 검증에 서로 다른 생성기를 지정해야 '미지의 생성기'에 대한
+        # 일반화를 측정할 수 있다. 같은 생성기를 쓰면 지문을 외운 점수가 나온다.
+        if fake_datasets is not None and str(r.get("role", "")).startswith("F"):
+            if r["dataset"] not in fake_datasets:
+                continue
         try:
             if float(r["duration_s"] or 0) < 1.0:
                 continue
@@ -161,9 +168,18 @@ def normalize_peak(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
 
 def compose(n: int, split: str, seed: int, fracs: dict[str, float],
             dry_run: bool) -> int:
+    """compose.fake_datasets 에 담긴 집합으로 가짜 생성기를 제한한다."""
     rng = np.random.default_rng(seed)
-    by_role = load_pool(fracs, seed)
+    by_role = load_pool(fracs, seed, compose.fake_datasets)
     pools = assign_splits(by_role, fracs)
+
+    # 생성기 홀드아웃일 때는 **생성기가 곧 분할 기준**이다. 가짜에까지 해시 분할을
+    # 또 적용하면 남는 게 거의 없어진다 (실제로 val 의 FS 가 6개로 줄었다).
+    # 진짜(RS/RM)는 그대로 해시 분할해 파일 누수를 막는다.
+    if compose.fake_datasets:
+        for role in ("FS", "FM", "FV"):
+            if by_role.get(role):
+                pools[(role, split)] = by_role[role]
 
     have = {r: len(pools.get((r, split), [])) for r in
             ("RS", "FS", "RM", "FM", "RV", "FV")}
@@ -271,6 +287,9 @@ def compose(n: int, split: str, seed: int, fracs: dict[str, float],
     return 0
 
 
+compose.fake_datasets = None   # main() 에서 채운다
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=1000)
@@ -278,7 +297,15 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--train-frac", type=float, default=0.8)
     ap.add_argument("--dry-run", action="store_true", help="배분만 보고 생성은 안 한다")
+    ap.add_argument("--fake-datasets", default=None,
+                    help="가짜(FS/FM)를 이 데이터셋들로만 제한. 콤마 구분. "
+                         "생성기 홀드아웃 검증에 쓴다")
     args = ap.parse_args()
+    compose.fake_datasets = (
+        {s.strip() for s in args.fake_datasets.split(",") if s.strip()}
+        if args.fake_datasets else None)
+    if compose.fake_datasets:
+        print(f"가짜 생성기 제한: {sorted(compose.fake_datasets)}")
 
     tf = args.train_frac
     fracs = {"train": tf, "val": round(1 - tf, 4)}

@@ -143,7 +143,7 @@ def main() -> int:
     t0 = time.time()
     Xtr = logmel_batch(tr_paths, args.n_mels)
     Xva = logmel_batch(va_paths, args.n_mels)
-    print(f"특징 추출 {time.time() - t0:.1f}s  shape {Xtr.shape}")
+    print(f"특징 추출 {time.time() - t0:.1f}s  shape {Xtr.shape}", flush=True)
 
     mu, sd = Xtr.mean(), Xtr.std() + 1e-6
     Xtr = (Xtr - mu) / sd
@@ -177,7 +177,7 @@ def main() -> int:
         print(f"ep{ep:3d}  loss {tot / len(idx):.4f}  "
               f"Score {m['score']:.4f}  ADS {m['ads']:.4f}  CPS {m['cps']:.4f}"
               f"  (file {m['file_eer']:.3f} voice {m['voice_eer']:.3f} "
-              f"music {m['music_eer']:.3f}){flag}")
+              f"music {m['music_eer']:.3f}){flag}", flush=True)
 
     MODELS.mkdir(exist_ok=True)
     out = MODELS / "head_mel.pt"

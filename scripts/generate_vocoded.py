@@ -84,6 +84,10 @@ def main() -> int:
                     default="vocos", choices=sorted(GENERATORS))
     ap.add_argument("--limit", type=int, default=200)
     ap.add_argument("--out-name", default=None)
+    ap.add_argument("--role", choices=["FS", "FM", "FV"], default=None,
+                    help="가짜의 역할. 생략하면 원본 이름으로 추정하지만, "
+                         "추정이 틀리면 가짜 음악을 가짜 음성으로 학습시키게 된다. "
+                         "명시하는 것을 권장한다.")
     args = ap.parse_args()
 
     src_dir = INTERIM / args.source
@@ -99,7 +103,8 @@ def main() -> int:
     dst_dir = INTERIM / name
     dst_dir.mkdir(parents=True, exist_ok=True)
 
-    role = "FM" if any(k in args.source for k in ("gugak", "kpop", "music", "musan-music")) else "FS"
+    role = args.role or ("FM" if any(k in args.source
+                                     for k in ("gugak", "kpop", "music")) else "FS")
     print(f"역할: {role} ({'가짜 음악' if role == 'FM' else '가짜 음성'})")
     print(f"생성기 {args.generator} ({repo}, {lic}, {gsr}Hz) — {cfg['note']}")
     print(f"원본 {len(files)}개 @ {src_dir}")
