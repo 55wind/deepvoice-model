@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import shutil
 import subprocess
@@ -79,9 +80,49 @@ def resolve_zenodo(record_id: int) -> list[tuple[str, str, int]]:
     return out
 
 
-def download(url: str, dest: Path, expect_gb: float | None = None) -> Path:
-    """Range 이어받기 다운로드."""
+def download(url: str, dest: Path, expect_gb: float | None = None,
+             max_attempts: int = 40) -> Path:
+    """Range 이어받기 다운로드. 끝까지 받을 때까지 반복한다.
+
+    DACON/OpenSLR 쪽 서버가 전송을 중간에 끊는 일이 실제로 있었다
+    (`curl: (18) end of response with ... bytes missing`). 한 번의 스트림이
+    끝났다고 완료로 처리하면 잘린 파일을 그대로 해제하게 되므로,
+    **Content-Length 와 실제 크기가 맞을 때까지** 이어받기를 반복한다.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
+    total_expected: int | None = None
+
+    for attempt in range(1, max_attempts + 1):
+        have = dest.stat().st_size if dest.exists() else 0
+        if total_expected is not None and have >= total_expected:
+            break
+        if attempt > 1:
+            print(f"    이어받기 재시도 {attempt}/{max_attempts}"
+                  f" ({human(have)}"
+                  f"{'/' + human(total_expected) if total_expected else ''})")
+        try:
+            total_expected = _download_once(url, dest, expect_gb)
+        except urllib.error.HTTPError as e:
+            if e.code == 416:      # 이미 다 받음
+                break
+            raise
+        if total_expected is None:
+            break                  # 서버가 길이를 안 알려주면 검증할 방법이 없다
+        if dest.stat().st_size >= total_expected:
+            break
+    else:
+        raise RuntimeError(f"{max_attempts}회 시도했지만 끝까지 받지 못했다: {dest}")
+
+    final = dest.stat().st_size
+    if total_expected and final != total_expected:
+        raise RuntimeError(
+            f"크기 불일치: 받은 {final:,} != 서버 {total_expected:,} ({dest})")
+    print(f"    완료 {human(final)}")
+    return dest
+
+
+def _download_once(url: str, dest: Path, expect_gb: float | None) -> int | None:
+    """한 번의 스트림. 전체 기대 크기를 돌려준다 (모르면 None)."""
     have = dest.stat().st_size if dest.exists() else 0
 
     headers = {"User-Agent": USER_AGENT}
@@ -89,13 +130,7 @@ def download(url: str, dest: Path, expect_gb: float | None = None) -> Path:
         headers["Range"] = f"bytes={have}-"
 
     req = urllib.request.Request(url, headers=headers)
-    try:
-        resp = urllib.request.urlopen(req, timeout=120)
-    except urllib.error.HTTPError as e:
-        if e.code == 416:  # 이미 다 받음
-            print(f"    이미 완료 ({human(have)})")
-            return dest
-        raise
+    resp = urllib.request.urlopen(req, timeout=120)   # 416 은 호출부가 처리한다
 
     total = int(resp.headers.get("Content-Length") or 0)
     if resp.status == 206:
@@ -113,22 +148,26 @@ def download(url: str, dest: Path, expect_gb: float | None = None) -> Path:
 
     start = time.time()
     last = 0.0
-    with resp, dest.open(mode) as f:
-        while chunk := resp.read(1024 * 512):
-            f.write(chunk)
-            have += len(chunk)
-            now = time.time()
-            if now - last > 5:
-                last = now
-                rate = have / max(now - start, 1e-6)
-                pct = f"{have / total * 100:5.1f}%" if total else "  ?  "
-                eta = (total - have) / rate / 60 if total and rate else 0
-                print(f"    {pct}  {human(have)}"
-                      f"{'/' + human(total) if total else ''}"
-                      f"  {human(rate)}/s  ETA {eta:.0f}분", flush=True)
+    try:
+        with resp, dest.open(mode) as f:
+            while chunk := resp.read(1024 * 512):
+                f.write(chunk)
+                have += len(chunk)
+                now = time.time()
+                if now - last > 5:
+                    last = now
+                    rate = have / max(now - start, 1e-6)
+                    pct = f"{have / total * 100:5.1f}%" if total else "  ?  "
+                    eta = (total - have) / rate / 60 if total and rate else 0
+                    print(f"    {pct}  {human(have)}"
+                          f"{'/' + human(total) if total else ''}"
+                          f"  {human(rate)}/s  ETA {eta:.0f}분", flush=True)
+    except (OSError, EOFError, http.client.HTTPException) as e:
+        # 서버가 중간에 끊는 경우. 받은 데까지는 파일에 남아 있으므로
+        # 호출부가 Range 로 이어받는다.
+        print(f"    전송 중단 ({type(e).__name__}: {e}) — 이어받는다")
 
-    print(f"    완료 {human(dest.stat().st_size)} ({(time.time() - start) / 60:.1f}분)")
-    return dest
+    return total or None
 
 
 # ------------------------------------------------------------------ 압축 해제
