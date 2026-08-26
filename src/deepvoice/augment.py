@@ -107,13 +107,27 @@ def clip_distort(x: np.ndarray, rng, p: float = 0.2) -> np.ndarray:
     return np.clip(x, -t, t).astype(np.float32)
 
 
-def augment(x: np.ndarray, rng) -> np.ndarray:
-    """학습용 증강 체인. 진짜·가짜에 동일하게 적용할 것."""
-    x = random_tilt(x, rng)
-    x = random_bandlimit(x, rng)
-    x = add_noise(x, rng)
-    x = mp3_roundtrip(x, rng)
-    x = clip_distort(x, rng)
+def augment(x: np.ndarray, rng, strength: str = "light") -> np.ndarray:
+    """학습용 증강 체인. 진짜·가짜에 동일하게 적용할 것.
+
+    strength="heavy" 를 실측했더니 홀드아웃 ADS 가 0.7239 → 0.7010 으로
+    **떨어졌다**. 지름길(ZCR 단독 AUC 0.787→0.641)은 확실히 막았지만
+    MP3 왕복과 대역 제한이 보코더 아티팩트가 있는 고주파까지 지워
+    진짜 신호를 함께 없앤 것으로 보인다.
+
+    그래서 기본을 "light" 로 둔다. 레벨·기울기처럼 **저수준 단서만** 흔들고
+    스펙트럼 내용은 건드리지 않는다.
+    """
+    if strength == "heavy":
+        x = random_tilt(x, rng, max_db=6.0)
+        x = random_bandlimit(x, rng, p=0.5)
+        x = add_noise(x, rng, p=0.5)
+        x = mp3_roundtrip(x, rng, p=0.4)
+        x = clip_distort(x, rng, p=0.2)
+    else:                                   # light
+        x = random_tilt(x, rng, max_db=3.0)
+        x = add_noise(x, rng, snr_db_range=(25.0, 45.0), p=0.3)
+        x = random_bandlimit(x, rng, p=0.15)
     x = random_gain(x, rng)
     peak = float(np.max(np.abs(x)))
     if peak > 0.99:
