@@ -322,8 +322,21 @@ WAV로 하고 평가가 MP3면 그대로 무너진다. 그래서 **증강이 아
 
 `configs/baseline.yaml`의 `augment.telephone_codec` / `mp3_recompress`가 이 자리다.
 
-> **선행 작업**: 로컬에 ffmpeg가 없다. 코덱 증강과 MP3 디코딩에 필요하다.
-> `winget install Gyan.FFmpeg` 또는 `choco install ffmpeg`.
+**ffmpeg 가 어디까지 필요한가** (2026-08-26 실측)
+
+로컬 `soundfile 0.12.1 / libsndfile 1.2.0` 이 MP3·FLAC·OGG 를 **읽고 쓸 수 있다.**
+따라서 다음은 ffmpeg 없이 된다.
+
+- 원본 디코딩 및 16kHz mono FLAC 정규화 (`scripts/normalize_audio.py` 검증 완료)
+- MP3 재압축 증강
+
+ffmpeg 이 있어야 하는 것:
+
+- **전화채널 코덱**: G.711 μ-law/A-law, AMR-NB — 평가셋에 명시된 전화채널 대응의 핵심
+- AAC / Opus 인코딩, m4a·wma 디코딩
+
+즉 정규화는 지금 바로 돌릴 수 있고, **전화채널 증강을 붙이는 시점에 ffmpeg 이 필요하다.**
+`winget install Gyan.FFmpeg`
 
 ---
 

@@ -110,35 +110,43 @@ datasets:
     note: 전송·코덱 변형 포함. 전화채널 대응에 직결.
 
   # ================= 실제 음악 (RM) =================
+  - name: fma-metadata
+    tier: A
+    role: RM
+    license: CC-BY-4.0
+    attribution: "Free Music Archive dataset metadata, Defferrard et al."
+    phase: 2
+    enabled: true
+    size_gb: 0.35
+    url: https://github.com/mdeff/fma
+    fetch: direct
+    download: https://os.unil.cloud.switch.ch/fma/fma_metadata.zip
+    archive: zip
+    note: 트랙별 라이선스 판별용. 이미 받아서 분석 완료 (아래 fma-small 참고).
+
   - name: fma-small
     tier: A
     role: RM
     license: per-track-CC
     attribution: "Free Music Archive dataset, Defferrard et al. (트랙별 라이선스 별도)"
-    phase: 2
-    enabled: true
+    phase: 3
+    enabled: false            # 실측 결과 가성비가 나쁘다. 아래 참고
     size_gb: 7.2
     url: https://github.com/mdeff/fma
     fetch: direct
     download: https://os.unil.cloud.switch.ch/fma/fma_small.zip
     archive: zip
     note: |
-      트랙마다 라이선스가 다르다. fma_metadata.zip 의 license 필드로
-      CC-BY / CC0 / PD 만 남기고, CC-BY-SA 는 Tier B, CC-BY-NC 는 버린다.
-      보컬 유무는 태그를 믿지 말고 demucs 로 분리해 에너지를 재서 검증한다.
-
-  - name: fma-metadata
-    tier: A
-    role: RM
-    license: CC-BY-4.0
-    attribution: "Free Music Archive dataset metadata"
-    phase: 2
-    enabled: true
-    size_gb: 0.35
-    fetch: direct
-    download: https://os.unil.cloud.switch.ch/fma/fma_metadata.zip
-    archive: zip
-    note: 트랙별 라이선스 필터링에 필수. fma-small 보다 먼저 받는다.
+      raw_tracks.csv 109,727곡 라이선스 실측 (2026-08-26):
+        Tier A (by / cc-zero / publicdomain)  8,859곡   8.1%
+        Tier B (by-sa)                        2,808곡   2.6%
+        사용 불가 (NC / ND / downloadonly)   98,060곡  89.4%
+      fma_small 8,000곡 중 쓸 수 있는 건 약 645곡(30초 클립 = 약 5시간)뿐이다.
+      7.2GB 받아서 5시간 얻는 셈이라 이 회선에서는 가성비가 나쁘다.
+      실제 음악(RM)은 MUSAN music(CC BY 4.0, 42시간, 장르 다양) +
+      AI Hub 한국 음악으로 채우는 편이 낫다.
+      서양 장르 다양성이 정말 부족하면 그때 fma_full(93GB, 약 8,600곡)을 검토한다.
+      scripts/filter_fma_license.py 로 허용 트랙 목록을 뽑을 수 있다.
 
   # ================= 생성 음악 (FM) =================
   - name: fakemusiccaps-18k
