@@ -55,11 +55,21 @@ def load_split(split: str) -> tuple[list[Path], np.ndarray, list[dict]]:
     return paths, y, rows
 
 
-def logmel_batch(paths: list[Path], n_mels: int = 80) -> np.ndarray:
-    """세그먼트 하나를 잘라 log-mel 로. (N, n_mels, T)"""
+def logmel_batch(paths: list[Path], n_mels: int = 80,
+                 aug_rounds: int = 0, seed: int = 0) -> np.ndarray:
+    """세그먼트 하나를 잘라 log-mel 로. (N, n_mels, T)
+
+    aug_rounds > 0 이면 증강본을 그만큼 더 만들어 이어 붙인다.
+    증강은 진짜·가짜에 동일하게 적용된다 (라벨을 보지 않는다).
+    """
     import librosa
     import soundfile as sf
 
+    aug = None
+    if aug_rounds:
+        from deepvoice.augment import augment as aug
+
+    rng = np.random.default_rng(seed)
     out = []
     for p in paths:
         w, _ = sf.read(str(p), dtype="float32", always_2d=False)
@@ -71,9 +81,13 @@ def logmel_batch(paths: list[Path], n_mels: int = 80) -> np.ndarray:
         else:
             s = (len(w) - SEG) // 2
             w = w[s:s + SEG]
-        m = librosa.feature.melspectrogram(y=w, sr=SR, n_fft=1024,
-                                           hop_length=256, n_mels=n_mels)
-        out.append(librosa.power_to_db(m, ref=np.max).astype(np.float32))
+        variants = [w]
+        for _ in range(aug_rounds):
+            variants.append(aug(w, rng))
+        for v in variants:
+            m = librosa.feature.melspectrogram(y=v, sr=SR, n_fft=1024,
+                                               hop_length=256, n_mels=n_mels)
+            out.append(librosa.power_to_db(m, ref=np.max).astype(np.float32))
     return np.stack(out)
 
 
@@ -127,6 +141,8 @@ def main() -> int:
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--n-mels", type=int, default=80)
     ap.add_argument("--device", default="auto")
+    ap.add_argument("--aug", type=int, default=0,
+                    help="학습셋 증강 배수. 1이면 원본+증강본 2배가 된다")
     args = ap.parse_args()
 
     import torch
@@ -141,8 +157,10 @@ def main() -> int:
     print(f"train {len(tr_paths):,} / val {len(va_paths):,}")
 
     t0 = time.time()
-    Xtr = logmel_batch(tr_paths, args.n_mels)
-    Xva = logmel_batch(va_paths, args.n_mels)
+    Xtr = logmel_batch(tr_paths, args.n_mels, aug_rounds=args.aug, seed=7)
+    Xva = logmel_batch(va_paths, args.n_mels)          # 검증은 증강하지 않는다
+    if args.aug:
+        tr_y = np.repeat(tr_y, args.aug + 1, axis=0)   # 라벨도 같이 늘린다
     print(f"특징 추출 {time.time() - t0:.1f}s  shape {Xtr.shape}", flush=True)
 
     mu, sd = Xtr.mean(), Xtr.std() + 1e-6
