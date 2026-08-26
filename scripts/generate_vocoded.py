@@ -55,6 +55,11 @@ GENERATORS = {
     "encodec24": dict(kind="encodec", repo="encodec_model_24khz",
                       sr=24_000, license="MIT", bandwidth=6.0, channels=1,
                       note="EnCodec 음성 코덱 (모노)"),
+    # 신경망이 아닌 반복적 위상 복원. 아티팩트 계열이 완전히 달라
+    # '학습에 없던 아키텍처'로 검증하기에 좋고 다운로드가 필요 없다.
+    "griffinlim": dict(kind="griffinlim", repo="librosa.griffinlim",
+                       sr=16_000, license="ISC (librosa)", n_iter=32,
+                       note="Griffin-Lim 위상 복원 (비신경망)"),
     "encodec24_1k5": dict(kind="encodec", repo="encodec_model_24khz",
                           sr=24_000, license="MIT", bandwidth=1.5, channels=1,
                           note="EnCodec 음성 1.5kbps (강한 양자화)"),
@@ -127,7 +132,19 @@ def main() -> int:
 
     import torch
 
-    if cfg["kind"] == "vocos":
+    if cfg["kind"] == "griffinlim":
+        import librosa
+
+        n_fft, hop = 1024, 256
+
+        def resynth(x: torch.Tensor) -> np.ndarray:
+            w = x[0].numpy()
+            S = np.abs(librosa.stft(w, n_fft=n_fft, hop_length=hop))
+            return librosa.griffinlim(S, n_iter=cfg["n_iter"],
+                                      hop_length=hop, n_fft=n_fft)
+
+        model = None
+    elif cfg["kind"] == "vocos":
         from vocos import Vocos
         model = Vocos.from_pretrained(repo)
         model.eval()
