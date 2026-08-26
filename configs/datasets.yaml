@@ -1,0 +1,245 @@
+# 데이터 소스 매니페스트. 전략과 근거는 docs/data_strategy.md 참고.
+#
+# tier:
+#   A = permissive (저작자 표시 정도). 코어로 쓴다.
+#   B = 조건부. 개별 검토 필요.
+#   C = 비상업(NC). 기본 비활성. 사용 결정이 나면 enabled: true 로 바꾼다.
+#
+# role: RS 실제음성 | FS 생성음성 | RM 실제음악(무보컬) | FM 생성음악
+#       RV 실제노래 | FV 생성노래 | NOISE | RIR
+#
+# 라이선스는 2026-08-26에 원본(HF API / Zenodo API / OpenSLR / Edinburgh DataShare)에서 확인.
+
+datasets:
+  # ---------------- 실제 음성 ----------------
+  - name: zeroth-korean
+    tier: A
+    role: RS
+    license: CC-BY-4.0
+    size_gb: 10
+    phase: 1
+    enabled: true
+    url: https://www.openslr.org/40/
+    download: https://www.openslr.org/resources/40/zeroth_korean.tar.gz
+    note: 한국어 실음성. 국내 도메인 확보의 핵심.
+
+  - name: common-voice-ko
+    tier: A
+    role: RS
+    license: CC0-1.0
+    size_gb: 1
+    phase: 1
+    enabled: true
+    url: https://commonvoice.mozilla.org/ko/datasets
+    note: 퍼블릭 도메인. 마이크·환경 다양성.
+
+  - name: musan-speech
+    tier: A
+    role: RS
+    license: CC-BY-4.0
+    phase: 1
+    enabled: true
+    url: https://www.openslr.org/17/
+    download: https://www.openslr.org/resources/17/musan.tar.gz
+    note: musan.tar.gz 11GB에 speech/music/noise가 함께 들어 있다.
+
+  - name: librispeech
+    tier: A
+    role: RS
+    license: CC-BY-4.0
+    phase: 2
+    enabled: false
+    url: https://www.openslr.org/12/
+    note: 영어 대량. 필요한 서브셋만.
+
+  # ---------------- 생성 음성 ----------------
+  - name: asvspoof2019-la
+    tier: A
+    role: FS
+    license: ODC-By-1.0
+    size_gb: 7.12
+    phase: 1
+    enabled: true
+    url: https://datashare.ed.ac.uk/handle/10283/3336
+    note: TTS/VC 공격 19종. train/eval 공격 집합 분리 → 일반화 검증에 그대로 사용.
+
+  - name: asvspoof2021-la-eval
+    tier: A
+    role: FS
+    license: ODC-By-1.0
+    phase: 2
+    enabled: true
+    url: https://zenodo.org/records/4837263
+    note: 전송·코덱 변형 포함. 전화채널 대응에 직결.
+
+  - name: asvspoof2021-df-eval
+    tier: A
+    role: FS
+    license: ODbL-1.0
+    phase: 2
+    enabled: true
+    url: https://zenodo.org/records/4835108
+    note: |
+      압축(MP3 등) 처리된 딥페이크. 평가셋 포맷 혼재에 직결.
+      ODbL은 파생 DB에 share-alike 조건이 붙는다. 2차 평가 보고서에 명시할 것.
+
+  - name: wavefake
+    tier: A
+    role: FS
+    license: CC-BY-SA-4.0
+    phase: 2
+    enabled: true
+    url: https://zenodo.org/records/5642694
+    note: 보코더 7종, 약 117k clip.
+
+  # ---------------- 실제 음악 ----------------
+  - name: fma-small
+    tier: A
+    role: RM
+    license: per-track-CC
+    size_gb: 8
+    phase: 2
+    enabled: true
+    url: https://github.com/mdeff/fma
+    note: |
+      트랙별 라이선스가 다르다. 메타데이터의 license 필드로
+      CC-BY / CC-BY-SA / CC0 / PD 만 필터링해서 쓸 것.
+      보컬 유무는 demucs로 분리해 에너지를 재서 검증한다.
+
+  - name: musan-music
+    tier: A
+    role: RM
+    license: CC-BY-4.0
+    phase: 1
+    enabled: true
+    url: https://www.openslr.org/17/
+    note: 42시간. musan.tar.gz에 포함.
+
+  # ---------------- 생성 음악 ----------------
+  - name: fakemusiccaps-18k
+    tier: A
+    role: FM
+    license: CC-BY-4.0
+    phase: 1
+    enabled: true
+    url: https://zenodo.org/records/14934177
+    doi: 10.5281/zenodo.14934177
+    note: |
+      permissive 라이선스로 확인된 유일한 AI 음악 데이터셋.
+      풀버전(zenodo 15063698)은 CC-BY-NC 라 tier C다. 혼동 주의.
+
+  - name: envsdd
+    tier: A
+    role: FM
+    license: CC-BY-4.0
+    phase: 3
+    enabled: false
+    url: https://zenodo.org/records/15220951
+    note: 환경음 딥페이크. 직접 타깃은 아니고 생성 아티팩트 일반화 보조.
+
+  # ---------------- 잡음 / 잔향 ----------------
+  - name: musan-noise
+    tier: A
+    role: NOISE
+    license: CC-BY-4.0
+    phase: 1
+    enabled: true
+    url: https://www.openslr.org/17/
+
+  - name: rirs-noises
+    tier: A
+    role: RIR
+    license: Apache-2.0
+    size_gb: 1
+    phase: 2
+    enabled: true
+    url: https://www.openslr.org/28/
+
+  # ---------------- Tier C: 비상업. 결정 대기 ----------------
+  - name: sonics
+    tier: C
+    role: FV
+    license: CC-BY-NC-4.0
+    enabled: false
+    url: https://huggingface.co/datasets/awsaf49/sonics
+    note: AI 생성 노래 97k. 음악 축 최대 자산이지만 NC.
+
+  - name: mlaad
+    tier: C
+    role: FS
+    license: CC-BY-NC-4.0
+    enabled: false
+    url: https://huggingface.co/datasets/mueller91/MLAAD
+    note: 다국어 딥보이스, 한국어 포함. NC.
+
+  - name: ctrsvdd
+    tier: C
+    role: FV
+    license: CC-BY-NC-ND-4.0
+    enabled: false
+    url: https://zenodo.org/records/12703261
+    note: 노래 딥페이크. ND(파생 금지)까지 붙어 가장 제약이 크다.
+
+  - name: fakemusiccaps-full
+    tier: C
+    role: FM
+    license: CC-BY-NC-4.0
+    enabled: false
+    url: https://zenodo.org/records/15063698
+
+  - name: mtg-jamendo
+    tier: C
+    role: RM
+    license: non-commercial-research-only
+    enabled: false
+    url: https://github.com/MTG/mtg-jamendo-dataset
+    note: README에 상업적 이용 시 Jamendo 별도 허가 필요라고 명시.
+
+# ---------------- 자체 생성용 모델 ----------------
+generators:
+  - name: melotts-korean
+    tier: A
+    license: MIT
+    role: FS
+    hf: myshell-ai/MeloTTS-Korean
+    note: 한국어 TTS. 라이선스가 가장 깨끗하다.
+
+  - name: kokoro-82m
+    tier: A
+    license: Apache-2.0
+    role: FS
+    hf: hexgrad/Kokoro-82M
+
+  - name: ace-step-v1-3.5b
+    tier: A
+    license: Apache-2.0
+    role: [FM, FV]
+    hf: ACE-Step/ACE-Step-v1-3.5B
+    note: |
+      permissive 라이선스 음악 생성 모델. MusicGen이 NC라 막힌 지점을
+      뚫는 핵심. 총점 27%가 걸린 음악 축의 데이터 공급원.
+
+  - name: stable-audio-open-1.0
+    tier: B
+    license: Stability-Community-License
+    role: FM
+    hf: stabilityai/stable-audio-open-1.0
+    note: 매출 기준 조건부 허용. 약관 확인 후 판단.
+
+  - name: musicgen
+    tier: C
+    license: CC-BY-NC-4.0
+    role: FM
+    hf: facebook/musicgen-medium
+
+  - name: f5-tts
+    tier: C
+    license: CC-BY-NC-4.0
+    role: FS
+    hf: SWivid/F5-TTS
+
+  - name: xtts-v2
+    tier: C
+    license: CPML-non-commercial
+    role: FS
+    hf: coqui/XTTS-v2
