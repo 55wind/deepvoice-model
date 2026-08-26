@@ -1,0 +1,291 @@
+"""원천 풀을 섞어 학습 샘플과 5개 라벨을 만든다.
+
+docs/data_strategy.md §2 의 레시피 표를 그대로 구현한다. 라벨은 조합 규칙에서
+결정되므로 사람이 붙일 것이 없다.
+
+    python scripts/compose_dataset.py --n 5000 --split train
+    python scripts/compose_dataset.py --n 1200 --split val --seed 7
+    python scripts/compose_dataset.py --n 20 --split smoke --dry-run
+
+출력
+    <generated>/<split>/<ID>.flac
+    <generated>/<split>_labels.csv    ID + 5개 라벨 + 출처 추적 컬럼
+
+핵심 설계
+  - **한쪽만 FAKE 인 혼합**(FS+RM, RS+FM)을 30% 이상 배정한다. 이게 없으면 모델이
+    "음악이 있으면 진짜" 같은 지름길을 학습한다.
+  - 혼합은 동시(overlap, SNR 랜덤)와 순차(concat) 둘 다 만든다.
+    대회 설명이 "동시에 또는 순차적으로"라고 명시한다.
+  - 길이는 평가 데이터와 같은 4초~1분.
+  - 각 샘플이 어떤 데이터셋에서 나왔는지 기록한다. tier B(share-alike) 가 섞인
+    샘플은 2차 평가 제출에서 빼야 하므로 `max_tier` 로 구분해 둔다.
+  - split 간 원본 파일이 겹치지 않게 **파일 단위로 분할**한 뒤 뽑는다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+ROOT = Path(__file__).resolve().parents[1]
+_EXTERNAL = ROOT / "data" / "external"
+INTERIM = (_EXTERNAL / "interim") if _EXTERNAL.exists() else (ROOT / "data" / "interim")
+GENERATED = (_EXTERNAL / "generated") if _EXTERNAL.exists() else (ROOT / "data" / "generated")
+POOL = INTERIM / "pool_manifest.csv"
+
+SR = 16_000
+MIN_SEC, MAX_SEC = 4.0, 60.0
+
+# (voice_role, music_role) -> 각 성분의 진위. None 은 그 성분이 없다는 뜻.
+# weight 는 기본 배분 비율.
+RECIPES = [
+    # name              voice  music  v_fake m_fake weight
+    ("RS",              "RS",  None,  0,     None,  0.10),
+    ("FS",              "FS",  None,  1,     None,  0.10),
+    ("RM",              None,  "RM",  None,  0,     0.08),
+    ("FM",              None,  "FM",  None,  1,     0.08),
+    ("RS+RM",           "RS",  "RM",  0,     0,     0.10),
+    ("FS+RM",           "FS",  "RM",  1,     0,     0.16),   # 한쪽만 FAKE
+    ("RS+FM",           "RS",  "FM",  0,     1,     0.16),   # 한쪽만 FAKE
+    ("FS+FM",           "FS",  "FM",  1,     1,     0.10),
+    ("RV",              "RV",  "RV",  0,     0,     0.06),   # 실제 노래: 보컬+반주 한 파일
+    ("FV",              "FV",  "FV",  1,     1,     0.06),   # AI 노래
+]
+
+LABEL_FIELDS = ["ID", "FILE_FAKE", "VOICE_FAKE", "MUSIC_FAKE",
+                "VOICE_PRESENT", "MUSIC_PRESENT"]
+TRACE_FIELDS = ["recipe", "mix_mode", "snr_db", "duration_s",
+                "voice_src", "music_src", "voice_dataset", "music_dataset", "max_tier"]
+
+
+def load_pool(split_frac: dict[str, float], seed: int) -> dict[str, list[dict]]:
+    """role 별 파일 목록. 파일 단위로 split 을 갈라 누수를 막는다."""
+    if not POOL.is_file():
+        sys.exit(f"{POOL} 가 없다. 먼저 `python scripts/normalize_audio.py --all`")
+    rows = list(csv.DictReader(POOL.open(encoding="utf-8")))
+    by_role: dict[str, list[dict]] = defaultdict(list)
+    for r in rows:
+        try:
+            if float(r["duration_s"] or 0) < 1.0:
+                continue
+        except ValueError:
+            continue
+        # role 은 콤마로 여러 개일 수 있다 (musan 은 RS,RM,NOISE).
+        # 그 경우 경로에 들어 있는 하위 폴더명으로 실제 역할을 좁힌다.
+        roles = [x.strip() for x in (r["role"] or "").split(",") if x.strip()]
+        if len(roles) > 1:
+            p = r["path"].lower()
+            picked = None
+            for role, key in (("RS", "/speech/"), ("RM", "/music/"), ("NOISE", "/noise/")):
+                if key in p and role in roles:
+                    picked = role
+                    break
+            roles = [picked] if picked else []
+        for role in roles:
+            by_role[role].append(r)
+    return by_role
+
+
+def assign_splits(by_role: dict[str, list[dict]], fracs: dict[str, float]) -> dict:
+    """파일 경로 해시로 split 을 정한다. 같은 파일은 항상 같은 split 으로 간다."""
+    out: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    names = list(fracs)
+    edges, acc = [], 0.0
+    for n in names:
+        acc += fracs[n]
+        edges.append(acc)
+    for role, items in by_role.items():
+        for it in items:
+            h = int(hashlib.sha1(it["path"].encode("utf-8")).hexdigest()[:8], 16) / 0xFFFFFFFF
+            for n, e in zip(names, edges):
+                if h <= e:
+                    out[(role, n)].append(it)
+                    break
+    return out
+
+
+def read_slice(path: Path, want: int, rng: np.random.Generator) -> np.ndarray:
+    """want 샘플만큼 읽는다. 짧으면 이어붙이고, 길면 임의 구간을 자른다."""
+    info = sf.info(str(path))
+    n = info.frames
+    if n >= want:
+        start = int(rng.integers(0, n - want + 1))
+        wav, _ = sf.read(str(path), start=start, frames=want, dtype="float32")
+    else:
+        wav, _ = sf.read(str(path), dtype="float32")
+        reps = int(np.ceil(want / max(len(wav), 1)))
+        wav = np.tile(wav, reps)[:want]
+    wav = np.asarray(wav, dtype=np.float32)
+    if wav.ndim > 1:
+        wav = wav.mean(axis=1)
+    if len(wav) < want:
+        wav = np.pad(wav, (0, want - len(wav)))
+    return wav
+
+
+def rms(x: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(x ** 2) + 1e-12))
+
+
+def mix_overlap(a: np.ndarray, b: np.ndarray, snr_db: float) -> np.ndarray:
+    """a 를 기준으로 b 를 snr_db 만큼 낮춰 더한다."""
+    target = rms(a) / (10 ** (snr_db / 20))
+    b = b * (target / rms(b))
+    return a + b
+
+
+def mix_concat(a: np.ndarray, b: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """순차 배치. 어느 쪽이 먼저인지도 무작위."""
+    if rng.random() < 0.5:
+        a, b = b, a
+    cut = int(len(a) * rng.uniform(0.3, 0.7))
+    out = np.concatenate([a[:cut], b[cut:]])
+    return out[: len(a)]
+
+
+def normalize_peak(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    peak = float(np.max(np.abs(x))) or 1.0
+    return (x / peak * rng.uniform(0.5, 0.95)).astype(np.float32)
+
+
+def compose(n: int, split: str, seed: int, fracs: dict[str, float],
+            dry_run: bool) -> int:
+    rng = np.random.default_rng(seed)
+    by_role = load_pool(fracs, seed)
+    pools = assign_splits(by_role, fracs)
+
+    have = {r: len(pools.get((r, split), [])) for r in
+            ("RS", "FS", "RM", "FM", "RV", "FV")}
+    print(f"split={split} 사용 가능 원본: " +
+          "  ".join(f"{k}={v:,}" for k, v in have.items()))
+
+    usable = [r for r in RECIPES
+              if (r[1] is None or have.get(r[1])) and (r[2] is None or have.get(r[2]))]
+    skipped = [r[0] for r in RECIPES if r not in usable]
+    if skipped:
+        print(f"원본이 없어 건너뛴 레시피: {', '.join(skipped)}")
+    if not usable:
+        sys.exit("쓸 수 있는 레시피가 없다. 원본을 먼저 확보할 것")
+
+    w = np.array([r[5] for r in usable], dtype=float)
+    w /= w.sum()
+    print("레시피 배분: " + "  ".join(f"{r[0]}={p:.0%}" for r, p in zip(usable, w)))
+
+    # 무작위 추출 대신 **층화 배분**을 쓴다. 다항추출은 n 이 작을 때 비율이 흔들리는데,
+    # "한쪽만 FAKE 인 혼합 30% 이상" 같은 설계 의도는 우연에 맡길 게 아니다.
+    counts_plan = np.floor(w * n).astype(int)
+    for j in np.argsort(-(w * n - counts_plan))[: n - counts_plan.sum()]:
+        counts_plan[j] += 1
+    plan = np.repeat(np.arange(len(usable)), counts_plan)
+    rng.shuffle(plan)
+
+    if dry_run:
+        print("계획 수량: " + "  ".join(
+            f"{r[0]}={c}" for r, c in zip(usable, counts_plan)))
+        return 0
+
+    out_dir = GENERATED / split
+    out_dir.mkdir(parents=True, exist_ok=True)
+    label_path = GENERATED / f"{split}_labels.csv"
+
+    tier_rank = {"A": 0, "B": 1, "C": 2}
+    counts: dict[str, int] = defaultdict(int)
+
+    with label_path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=LABEL_FIELDS + TRACE_FIELDS)
+        writer.writeheader()
+
+        for i in range(n):
+            name, v_role, m_role, v_fake, m_fake, _ = usable[plan[i]]
+            dur = float(rng.uniform(MIN_SEC, MAX_SEC))
+            want = int(dur * SR)
+
+            v_item = m_item = None
+            parts = []
+            if v_role:
+                v_item = pools[(v_role, split)][int(rng.integers(len(pools[(v_role, split)])))]
+                parts.append(("v", read_slice(INTERIM / v_item["path"], want, rng)))
+            if m_role and not (v_role == m_role):     # RV/FV 는 한 파일에 둘 다 들어 있다
+                m_item = pools[(m_role, split)][int(rng.integers(len(pools[(m_role, split)])))]
+                parts.append(("m", read_slice(INTERIM / m_item["path"], want, rng)))
+
+            snr = ""
+            mode = "single"
+            if len(parts) == 2:
+                if rng.random() < 0.75:
+                    mode = "overlap"
+                    snr = round(float(rng.uniform(-5, 20)), 2)
+                    wav = mix_overlap(parts[0][1], parts[1][1], snr)
+                else:
+                    mode = "concat"
+                    wav = mix_concat(parts[0][1], parts[1][1], rng)
+            else:
+                wav = parts[0][1]
+            wav = normalize_peak(wav, rng)
+
+            voice_present = int(v_role is not None)
+            music_present = int(m_role is not None)
+            vf = int(v_fake) if (voice_present and v_fake is not None) else 0
+            mf = int(m_fake) if (music_present and m_fake is not None) else 0
+            # 규정: 음성/음악 중 하나라도 FAKE 면 파일 전체가 FAKE.
+            file_fake = int(max(vf * voice_present, mf * music_present))
+
+            sid = f"{split.upper()}_{i:06d}"
+            sf.write(str(out_dir / f"{sid}.flac"), wav, SR,
+                     format="FLAC", subtype="PCM_16")
+
+            tiers = [x["tier"] for x in (v_item, m_item) if x]
+            max_tier = max(tiers, key=lambda t: tier_rank.get(t, 0)) if tiers else "A"
+
+            writer.writerow({
+                "ID": sid,
+                "FILE_FAKE": file_fake, "VOICE_FAKE": vf, "MUSIC_FAKE": mf,
+                "VOICE_PRESENT": voice_present, "MUSIC_PRESENT": music_present,
+                "recipe": name, "mix_mode": mode, "snr_db": snr,
+                "duration_s": round(len(wav) / SR, 3),
+                "voice_src": v_item["path"] if v_item else "",
+                "music_src": m_item["path"] if m_item else "",
+                "voice_dataset": v_item["dataset"] if v_item else "",
+                "music_dataset": m_item["dataset"] if m_item else "",
+                "max_tier": max_tier,
+            })
+            counts[name] += 1
+            if (i + 1) % 500 == 0:
+                print(f"  {i + 1:,}/{n:,}", flush=True)
+
+    print(f"\n{n:,}개 생성 → {out_dir}")
+    print(f"라벨: {label_path}")
+    for k in sorted(counts):
+        print(f"  {k:<10} {counts[k]:>6,}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--n", type=int, default=1000)
+    ap.add_argument("--split", default="train")
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--train-frac", type=float, default=0.8)
+    ap.add_argument("--dry-run", action="store_true", help="배분만 보고 생성은 안 한다")
+    args = ap.parse_args()
+
+    tf = args.train_frac
+    fracs = {"train": tf, "val": round(1 - tf, 4)}
+    if args.split not in fracs:
+        fracs = {args.split: 1.0}      # smoke 등 임의 split
+    return compose(args.n, args.split, args.seed, fracs, args.dry_run)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
