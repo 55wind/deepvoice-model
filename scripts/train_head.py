@@ -153,6 +153,9 @@ def main() -> int:
     ap.add_argument("--segs", type=int, default=1,
                     help="파일당 세그먼트 수. 늘리면 학습 표본이 배로 늘고 "
                          "파일 전체를 보게 된다")
+    ap.add_argument("--tag", default=None,
+                    help="실험 이름. 모델을 models/head_mel_<tag>.pt 로 저장해 "
+                         "덮어쓰지 않는다. 생략하면 시각으로 자동 생성")
     ap.add_argument("--aug", type=int, default=0,
                     help="학습셋 증강 배수. 1이면 원본+증강본 2배가 된다")
     args = ap.parse_args()
