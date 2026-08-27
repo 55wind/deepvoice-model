@@ -61,7 +61,8 @@ def resample(x: np.ndarray, a: int, b: int) -> np.ndarray:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--split", default="train", choices=["train", "validation"])
+    ap.add_argument("--split", default="train",
+                    choices=["train", "validation", "test"])
     ap.add_argument("--limit", type=int, default=8000, help="진짜·가짜 각각의 상한")
     ap.add_argument("--per-system", type=int, default=0,
                     help="공격 시스템(A01~A19)당 상한. parquet 이 시스템 순으로 "
