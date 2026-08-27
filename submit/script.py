@@ -48,6 +48,8 @@ ROOT = Path(__file__).resolve().parent
 MODEL_DIR = ROOT / "model"
 PANNS_DIR = MODEL_DIR / "panns"
 HEAD_PATH = MODEL_DIR / "head_mel.pt"
+W2V2_DIR = MODEL_DIR / "w2v2"
+W2V2_HEAD = MODEL_DIR / "head_w2v2.pt"
 OUTPUT_DIR = ROOT / "output"
 
 TARGET_SR = 16_000
@@ -198,6 +200,54 @@ class FakeModel:
                 "MUSIC_FAKE_PROB": float(p[2])}
 
 
+class W2V2Model:
+    """동결 wav2vec2-xls-r-300m (Apache-2.0) + 학습된 헤드.
+
+    log-mel CNN 이 음성에서 EER 0.306 인데 이 모델은 0.101 이다.
+    반대로 음악은 log-mel 이 0.139, 이쪽이 0.375 다. 음성 자기지도 표현이라
+    음악 아티팩트를 못 본다. 그래서 **축별로 나눠 쓴다** (main 참고).
+    """
+
+    def __init__(self) -> None:
+        self.model = None
+        try:
+            import torch
+            import torch.nn as nn
+            from transformers import AutoModel
+
+            ck = torch.load(str(W2V2_HEAD), map_location="cpu", weights_only=False)
+            self.mu, self.sd = ck["mu"], ck["sd"]
+            self.device = "cuda" if torch.cuda.is_available() else "cpu"
+            self.backbone = AutoModel.from_pretrained(str(W2V2_DIR)).to(self.device).eval()
+            dim = self.backbone.config.hidden_size
+            h = nn.Sequential(
+                nn.LayerNorm(dim), nn.Linear(dim, 512), nn.GELU(), nn.Dropout(0.3),
+                nn.Linear(512, 256), nn.GELU(), nn.Dropout(0.2), nn.Linear(256, 5))
+            h.load_state_dict(ck["state_dict"])
+            self.model = h.to(self.device).eval()
+            log(f"wav2vec2 로드 ({self.device}) dim={dim}")
+        except Exception:
+            log("wav2vec2 로드 실패 → log-mel 만 사용\n" + traceback.format_exc())
+
+    def predict(self, w: np.ndarray) -> dict[str, float] | None:
+        if self.model is None:
+            return None
+        import torch
+
+        segs = []
+        for s in segment_starts(w.size):
+            x = take_segment(w, s)
+            segs.append(((x - x.mean()) / (x.std() + 1e-7)).astype(np.float32))
+        with torch.inference_mode():
+            xb = torch.from_numpy(np.stack(segs)).to(self.device)
+            hid = self.backbone(xb).last_hidden_state.mean(dim=1).float().cpu().numpy()
+            hid = (hid - self.mu) / self.sd
+            lg = self.model(torch.from_numpy(hid.astype(np.float32)).to(self.device))
+            p = torch.sigmoid(lg.float().mean(0)).cpu().numpy()
+        return {"FILE_FAKE_PROB": float(p[0]), "VOICE_FAKE_PROB": float(p[1]),
+                "MUSIC_FAKE_PROB": float(p[2])}
+
+
 class PresenceModel:
     """PANNs Cnn14 (Apache-2.0). 리더보드 실측 CPS 0.98932."""
 
@@ -252,7 +302,7 @@ def main() -> int:
     if extra:
         order = list(order) + sorted(extra)
 
-    presence, fake = PresenceModel(), FakeModel()
+    presence, fake, w2v2 = PresenceModel(), FakeModel(), W2V2Model()
     load_done = time.time()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -264,6 +314,15 @@ def main() -> int:
             try:
                 w = load_audio(p)
                 vals.update(fake.predict(w))
+                # 축별로 강한 쪽을 쓴다. 검증셋(미지 생성기 4종) 실측:
+                #   voice  log-mel .306 / w2v2 .101  → w2v2
+                #   music  log-mel .139 / w2v2 .375  → log-mel
+                #   file   각각 .208/.235, 평균이 .180 으로 둘보다 낫다 → 평균
+                wp = w2v2.predict(w)
+                if wp is not None:
+                    vals["VOICE_FAKE_PROB"] = wp["VOICE_FAKE_PROB"]
+                    vals["FILE_FAKE_PROB"] = (vals["FILE_FAKE_PROB"]
+                                              + wp["FILE_FAKE_PROB"]) / 2
                 v, m = presence.predict(w)
                 vals["VOICE_PRESENT_PROB"] = v
                 vals["MUSIC_PRESENT_PROB"] = m
