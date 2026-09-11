@@ -1,0 +1,749 @@
+# 인수인계 — DACON 236749 딥보이스 탐지
+
+작성 2026-09-11. **새 세션은 이 파일부터 읽어라.**
+
+> **경고 — 이 문서에는 확인된 오류가 있다.**
+> 독립 재검토(`docs/review_2026-09-11.md`)가 3·4·5절에서 오류를 찾았다.
+> **두 문서를 같이 읽어라.** 특히:
+> - 3절 표의 오염은 **EE안 프로브로 해소됐다** (2026-09-11).
+>   확정: F = 2071/7000 = 0.2959, M = 71/175 = 0.4057, V = 49/225 = 0.2178.
+> - 4절 목표 가중 EER 은 0.1862 가 아니라 **0.18504** 다.
+> - 3절 "음악 축은 모델 문제가 아니다" 는 **틀렸다.** 1위 수치로 반증된다.
+> - 4절 "부분 합성 40배" 는 리더보드 증거와 모순된다. 순위를 내려야 한다.
+> - 9절 5번(점수 뱅크)은 방향은 옳지만 **지금 하면 안 된다.** review 5절 참고.
+
+규정 단일 기준은 `COMPETITION.md`, 축별 근거는 `docs/diagnosis_2026-09-11.md`,
+제출 이력 원문은 `docs/submission_log.md`, 독립 재검토는 `docs/review_2026-09-11.md`.
+
+---
+
+## 0. 30초 요약
+
+```
+현재     Score 0.7171  (X안)   순위 185 / 참가 929
+베이스라인      0.6909
+100등           0.7599   ← 이 팀 제출 2회. 우리는 25회
+15등(2차 진출)   0.8324
+1등             0.8738
+남은 기간  리더보드 마감 2026-09-29 10:00 (D-18), 최대 54슬롯
+```
+
+**25번 제출해서 베이스라인 대비 +0.026 이다. 커트라인까지 +0.115 남았다.**
+같은 방식으로는 산수가 안 맞는다. 2026-09-11 에 방식을 바꿨다 — 아래 6·7·9절.
+
+---
+
+## 1. 대회 규격 (사이트 전문 확인, 2026-09-11)
+
+### 평가
+```
+Score = 0.9·ADS + 0.1·CPS
+ADS   = 0.5(1−파일EER) + 0.2(1−음성EER) + 0.3(1−음악EER)
+CPS   = 0.5·AUC(음성존재) + 0.5·AUC(음악존재)
+FAKE 가 양성(1). 음성EER 은 음성이 있는 표본만, 음악EER 은 음악이 있는 표본만.
+Private = 대회 종료 시점의 Public  (셰이크업 없음)
+```
+
+### 진출·수상
+- **1차: Private 상위 15팀만 2차 진출.**
+- 2차: 보고서 2편(HWP) 서면 평가로 7팀 수상.
+- 그 안에서 **모델 성능은 30점**, 환산 `30×(우리/진출팀최고)^N`, N 은 1~5 비공개.
+- → **15위 안에 드는 것이 관문이고, 그 위로는 값이 급격히 싸진다.**
+
+### 평가 데이터
+- 1,200개. 4초~1분. **전부 16kHz**. 모노/스테레오 혼재. MP3/WAV/FLAC 혼재.
+- **일부는 전화채널.**
+- 유형: 음성 / 음악(보컬 없는 반주·악기음) / 혼합(**동시 또는 순차**).
+- **보컬은 음성 성분.** 따라서 노래 = 혼합 오디오.
+- 품질개선·잡음제거·음량조정만 된 것은 **REAL**.
+- 음성·음악 중 하나라도 FAKE 면 파일 FAKE.
+
+### 서버·제출
+```
+Ubuntu 22.04 / L4 22.4GiB / 6 vCPU / 28GB RAM / Python 3.11.15 / CUDA 12.8
+설치 10분, 추론 60분, zip 10GB (압축해제 32GB)
+기본 설치: torch 2.7.1+cu128, torchaudio 2.7.1, transformers 4.57.6,
+          librosa 0.10.2, demucs 4.0.1, panns-inference 0.1.1, numpy 1.26.4
+          **timm 없음, torchvision 없음**
+1일 3회. **설치 오류는 횟수 차감 없음. script.py 실행 오류만 차감.**
+```
+
+### 규칙 (어기면 실격)
+- 평가 데이터로 추가 학습·튜닝·Pseudo-Labeling 금지.
+- **파일 단위 독립 예측.** 세그먼트 분할 후 종합은 허용. **다른 파일의 통계로
+  보정 금지** — 랭크 정규화·z-score 같은 것은 실격 사유다. 결합은 반드시
+  오프라인에서 정한 고정 상수로만.
+- 사용한 모든 자원의 출처를 2차 평가에 기술 → `docs/sources.md` 에 그때그때 기록.
+
+### 라이선스 (토크보드 공식 답변)
+- CC-BY-NC, CC-BY-NC-SA **사용 가능** (2026-08-26, 08-27 DACON.GM).
+- 외부 공개 데이터·오픈소스·사전학습 가중치는 **기존 라이선스 유지**, 수상작
+  독점권리 이전 대상 아님 (2026-09-03). → DF-Arena(비상업) 사용 문제 없음.
+- 규칙 범위 내 후처리 OK, **진단 목적 제출 OK** (2026-09-09).
+- **미답변**: 토크 417333 — 뉴럴 코덱/보코더 재합성 출력이 REAL 인지 FAKE 인지.
+  이게 우리 학습 라벨 1,400여 행의 운명을 가른다. 아래 5.3 참고.
+
+---
+
+## 2. 제출 전체 기록
+
+| 안 | Score | ADS | 바꾼 것 | 결과 |
+|---|---|---|---|---|
+| v1 | 0.54893 | 0.5000 | PANNs 존재만, 진위 상수 | 설계대로 |
+| **v2 베이스라인** | **0.69091** | **0.65775** | 공식 베이스라인 그대로 | 기준선 |
+| v3 | 0.55200 | 0.50340 | 자체 학습 모델 | 패 |
+| v4 | 0.58909 | 0.54462 | 재합성 라벨 수정 | 패 |
+| v5 | 0.59541 | 0.55164 | 생성기 19종 + 백본 교체 | 패 |
+| v6 | 0.58038 | 0.53493 | 자체 학습 경로 | 패 |
+| v7 | 0.65116 | 0.61359 | 하이브리드 | 패 |
+| C안 | 0.66907 | 0.63348 | 음악 축 분리 스템 | 패 |
+| D안 | 0.69318 | 0.66027 | 음악=원본 혼합음 | 승(미미) |
+| F안 | 0.70218 | 0.67027 | presence 눈금 제거 | **승** |
+| H안 | 0.70484 | 0.67323 | VOICE_AGG=mean | **승** |
+| J안 | 0.65404 | 0.61679 | VOICE 상수 0.5 (프로브) | 측정용 |
+| K안 | 0.68273 | 0.64866 | 자체 음악 모델 v2 | 패 |
+| L안 | 0.69398 | 0.66116 | FILE=voice only | 패 |
+| M안 | — | 0.66466 | FULL_AGG=mean | 패 |
+| N안 | 0.70857 | 0.67737 | 파일=파인튜닝 헤드 | **승** |
+| O안 | 0.71165 | 0.68080 | 음악=파인튜닝 헤드 | **승** |
+| P안 | ~0.709 | — | 부분합성 학습 헤드 | 패 |
+| Q안 | ~0.709 | — | 음악=AI음악 AST | 패 |
+| R안 | 0.70930 | — | MUSIC 열에 존재 게이트 | 패 |
+| S안 | 0.68894 | 0.65556 | 음성=파인튜닝 헤드 | 패(크게) |
+| T안 | 0.70793 | 0.67666 | RawBoost 증강 헤드 | 패 |
+| U안 | 0.70079 | 0.66873 | 규칙 맞춘 재구성 데이터 | 패 |
+| V안 | 0.68240 | 0.64830 | 스템 제거 + AST | 패(크게) |
+| W안 | 0.70111 | 0.66909 | ASVspoof2021 공개 코퍼스 | 패 |
+| **X안** | **0.71705** | **0.68680** | **음악=MERT** | **승 — 현재 최고** |
+| Y안 | 0.71397 | 0.68337 | 음악 헤드 출처 균등화 | 패 |
+| AA안 | 0.71545 | 0.68502 | 음악 없을 때 원본 음성 | 패 |
+| CC안 | 0.71397 | 0.68337 | 음악=SONICS | 패 |
+
+**25전 5승 20패. 총 +0.026.**
+
+---
+
+## 3. 축별 실측치 — **EE안 프로브로 재확정 (2026-09-11)**
+
+`submit_EE_musicconst` (MUSIC 열 전부 0.5, MUSIC_PRESENT 전부 0.5) 결과:
+```
+Score 0.6676202116   ADS 0.658515873   CPS 0.7495592593
+```
+
+기존 표는 C안(당시 FILE 이 music_fake 의 함수였다)에서 나와 오염돼 있었다.
+지금은 `FILE_SOURCE="df_tuned"` 라 MUSIC 상수가 FILE 을 오염시키지 않으므로
+**깨끗한 기준점을 다시 깔았다.**
+
+### 확정값 (전부 정확한 유리수)
+
+```
+파일 EER  F = 2071/7000 = 0.2958571429      분모 7000 = 2³·5³·7
+음악 EER  M = 71/175    = 0.4057142857      분모 175  = 5²·7
+음성 EER  V = 49/225    = 0.2177777778      (J안 프로브, 원래 맞았음)
+
+AUC 음성존재 = 0.9991185185
+AUC 음악존재 = 0.9795314284
+
+검산: 위 세 값으로 X안 ADS 를 계산하면 0.6868015873 — 리더보드와 10자리 일치
+```
+
+**기존 문서 대비 정정:**
+
+| 축 | 기존 (오염) | 확정 | 차이 |
+|---|---|---|---|
+| 파일 | 0.3117 | **0.2959** | −0.0158 (실제로는 더 좋았다) |
+| 음악 | 0.3796 | **0.4057** | +0.0261 (실제로는 더 나빴다) |
+| 음성 | 0.2180 | 0.2178 | 맞았음 |
+
+### 보정된 음악 축 사다리
+
+| 설정 | 실제 EER |
+|---|---|
+| MERT + 0.2M 헤드 (X안) | **0.4057** ← 최고 |
+| SONICS SpecTTTra (CC안) | 0.4171 |
+| MERT 출처균등 (Y안) | 0.4171 |
+| DF-Arena 파인튜닝 헤드 (O안) | 0.4257 |
+| 상수 0.5 | 0.5000 |
+
+**최고 음악 모델이 무작위보다 0.094 나을 뿐이다.** 9종 전부 무작위 근처에 뭉쳐 있다.
+
+그리고 1위(가중 EER 0.14014)는 M ≤ 0.2 여야 한다 — M=0.38 이면 V=0 이어도
+F ≤ 0.052 라 불가능하다. **음악 축은 풀린다. 우리가 재료를 못 찾은 것이다.**
+
+### 차이값은 원래도 깨끗했다
+
+N안부터 `FILE_SOURCE="df_tuned"` 는 music_fake·voice_fake 를 읽지 않으므로
+O→X→Y→CC, Q, R, S, AA 의 ΔADS 는 오염이 없다. 유리수로 확인:
+```
+X → O   음악 EER  +1/50   (문서의 0.3796→0.3996 과 정확히 일치)
+X → CC  음악 EER  +2/175
+X → Y   음악 EER  +2/175   ← CC 와 **완전히 동일**
+X → AA  음성 EER  +2/225   →  AA안 음성 EER = 17/75 = 0.2266666667
+```
+서로 다른 두 모델(SONICS, MERT 출처균등)이 음악 축에서 **비트 단위로 같은 EER** 을
+낸다. 음악 존재 부분집합이 작을 수 있다는 신호다.
+
+---
+
+## 3-B. 평가셋 구성 — 정수 제약으로 좁혀진 것
+
+EER 은 `(a/Nr + b/Nf)/2`, AUC 는 `U/(Np·Nn)` 이라 **분모가 부분집합 크기를 말한다.**
+리더보드 10자리 점수면 그 유리수를 복원할 수 있다. `scripts/rational_probe.py` 참고.
+
+```
+파일 축   (가짜수, 진짜수) = (500, 700) 또는 (700, 500)     ← 후보 단 2개
+음성존재  (300,900) (450,750) (750,450) (900,300) 등 8개
+음악존재  한쪽이 25의 배수, 다른 쪽이 7의 배수
+          (M=71/175, 73/175, 149/350 세 관측을 동시에 만족하는 형태가 이것뿐)
+```
+
+**1,200개 중 가짜가 500개 또는 700개다.** 추정이 아니라 관측이다.
+1200 = 2⁴·3·5² 에는 7 이 없는데 파일·음악 축 분모에 전부 7 이 나온다.
+
+다음 제출들의 10자리 점수를 `rational_probe.py` 에 계속 넣으면 더 좁혀진다.
+**과거 29건의 10자리 점수를 제출 탭에서 회수하면 한 번에 크게 좁힐 수 있다**
+(로그에는 5자리만 적혀 있어 정보를 버렸다. 사이트에는 남아 있다).
+
+---
+
+## 4. 산수 — 무엇을 고쳐야 커트라인인가
+
+```
+커트라인 0.8324  ⇒  가중 EER 0.18504 필요       현재 0.31330
+(09-29 실제 커트라인은 0.85~0.88 로 추정된다 — 1위 ADS 가 13일에 +0.157 올랐다)
+
+세 축이 전부 우리 최고 축(음성 0.2180) 수준이 돼도  →  Score 0.8027   미달
+```
+
+세 축이 전부 0.18504 면 정확히 커트라인이다. **음성 축은 상대 −15% 면 충분하고 2배가 아니다.**
+진짜 부담은 파일(−41%)과 음악(−51%)이다. 아래 0.2180 은 상한이 아니라 그냥 현재 최고 축의 값이다. DF-Arena 가 공개 벤치마크 InTheWild 에서
+0.86% 인데 여기서는 21.8% 다 — **25배**. 평가셋에 우리가 못 다루는 무언가가 있다.
+
+후보 (측정된 효과 크기 순):
+1. ~~**부분 합성** 40배~~ **근거 약함.** 부분 합성이 지배적이면 창 집계는 max 가
+   이겨야 하는데 H안에서 mean 이 이겼다(음성 EER −0.015). 40배는 고장난 저울의 값이다
+2. **AI 노래 보컬** — 음성 안티스푸핑 모델이 P(spoof)=0.002 를 준다 (2026-09-11 실측)
+3. 전화채널·코덱 — 0.010 → 0.025 (완만)
+4. 한국어 — XLS-R 계열은 다국어라 완만할 것으로 추정
+
+---
+
+## 5. 무엇이 근본적으로 잘못됐나 (2026-09-11 확정, 전부 코드/실측 근거)
+
+### 5.1 검증셋에 학습 데이터가 섞여 있었다 — 저울이 고장
+
+```
+train5 vs val4 : 검증 가짜 원본의 29.0% 가 학습셋에 그대로 있었다
+train6 vs val6 : 31.8%      (acestep_00001.flac, acestep_00002.flac …)
+검증셋에 "학습에서 안 본 생성기" = 0개
+```
+
+`gen-acestep-music` ↔ `gen-acestep-music-val` 은 **같은 모델, 시드만 다른 파일**인데
+그걸 홀드아웃이라고 불렀다. `sonics-udio` 는 아예 양쪽에 그대로 들어가 있었다.
+
+결과: **로컬 EER 은 탐지 성능이 아니라 암기량을 쟀다.**
+```
+MERT 헤드 중앙 점수 :  ACE-Step 1.000 / 진짜 음악 0.000  → 로컬 EER 0.0979
+평가셋에는 ACE-Step 이 없다                              → 실제 EER 0.3796
+```
+
+로컬↔실제가 뒤집힌 이력:
+
+| 안 | 로컬 | 실제 |
+|---|---|---|
+| v5 | ADS 0.7933 | 0.5516 |
+| S안 | 음성 0.1467→**0.0622** (−58%) | 0.2180→**0.3442** (+58%) |
+| Q안 | 음악 0.3077→0.2045 (−34%) | 0.3996→0.4539 (+14%) |
+| N안 | 파일 0.1856→0.0600 (−68%) | 0.3200→0.3117 (−2.6%) |
+| X안 | 음악 0.0979 | 0.3796 |
+
+### 5.2 저울을 고쳐도 우리 데이터로는 평가셋을 못 만든다 (증명됨)
+
+`scripts/reverse_eval.py` + 1.45만 가중치 조합 탐색:
+```
+우리 풀에서 출처군 비율을 어떻게 섞어도
+  MERT 음악 EER 도달 가능 범위   0.0037 ~ 0.3071
+  리더보드 실측                  0.3796          ← 범위 밖
+  MERT 를 0.36~0.40 으로 만드는 조합 : 0개
+```
+
+그리고 MERT 와 SONICS 가 **동시에** 0.38~0.39 라는 것은, 평가셋의 AI 음악이
+ACE-Step 계열도 아니고 (2024년판) Suno/Udio 계열도 아니라는 뜻이다.
+
+원인: **우리 풀의 가짜 음악 생성기가 ACE-Step 하나뿐이다.**
+```
+풀 99,073행 중  FM(가짜 음악) = gen-acestep-music 1,351개.  그게 전부.
+FV(가짜 노래)  = sonics-suno 2,478 / sonics-udio 2,522 / gen-acestep-vocal 300
+```
+텍스트→음악(반주·BGM·효과음) 계열은 **0개**. 우리가 만든 가짜는 전부 노래 생성기였다.
+
+정직하게 홀드아웃을 강제하면 (`scripts/make_holdout_split.py`):
+```
+FM  학습 1,351   검증 0   ← 음악 축은 측정 자체가 불가능
+```
+지금까지는 그 하나를 양쪽에 넣어서 측정되는 것처럼 보이게 했다.
+
+### 5.3 재합성 라벨을 우리 해석으로 단정했다
+
+커밋 `9596adf` 로 보코더·뉴럴코덱 재합성 **10,379개를 FAKE→REAL** 로 뒤집었다.
+근거는 규칙 문구 "성분 자체를 새로 생성하지 않는 후처리만 적용된 경우 REAL".
+
+그런데 NII 가 56개 코퍼스(**CodecFake 포함**)로 학습시킨 모델은 그걸 스푸핑으로 본다:
+```
+gen-encodec24_1k5-speech  우리 라벨 진짜  P(spoof) 0.950
+gen-vocos-aihub-counsel   우리 라벨 진짜  P(spoof) 0.526
+```
+
+라벨 처리를 바꿔 가며 잰 AntiDeepfake 음성 EER (val4):
+
+| 처리 | EER |
+|---|---|
+| 현행 (재합성=진짜) | 0.2123 |
+| 재합성을 FAKE 로 | 0.1924 |
+| **재합성 제외** | **0.1792** |
+| 재합성 + AI노래 둘 다 제외 | **0.1086** |
+
+그 커밋 직후 음성 헤드 학습이 무너졌다(S안). 현대 TTS 는 거의 전부 뉴럴 보코더로
+파형을 만드는데 "보코더 출력은 진짜다" 라고 가르치면 주 단서를 지운다.
+
+**단, 이 근거는 일부 순환이다** (그 모델이 그 관례로 학습됨). 대회 정답은 미답변.
+→ **어느 쪽으로도 단정하지 말고 학습에서 제외**하는 것이 채택된 처리다.
+
+### 5.4 AI 노래를 볼 수 있는 모델이 스택에 없었다
+
+DF-Arena, AntiDeepfake, 우리 헤드 — 전부 **말하기(speech)** 안티스푸핑이다.
+```
+sonics-udio (AI 노래) 72개   AntiDeepfake P(spoof) = 0.002  ← 진짜라고 확신
+asv2021df-val (TTS)  439개                      = 0.956  ← 잘 잡는다
+```
+규칙이 "보컬은 음성 성분, 노래는 혼합 오디오" 라고 못 박았으므로 **AI 노래 한 파일이
+세 축을 동시에 무너뜨린다.** val4 에서 AI 노래는 표본의 7% 인데 음성 EER 의 30% 를 만들었다.
+
+반대로 SONICS(노래 탐지기)는 TTS 를 전혀 못 잡는다. **두 모델이 정확히 상보적이다:**
+```
+                 TTS 말하기      AI 노래 보컬
+AntiDeepfake       0.956            0.002
+SONICS             0.113            0.900
+```
+주의: SONICS 를 무조건 `max` 로 섞으면 안 된다. 노래가 아닌 오디오에서 잡음이 커서
+(진짜 음성만 파일의 90분위 0.483) 오경보가 는다. 게이트나 낮은 가중치가 필요하다.
+val4 실측: `max(AntiDF, 0.3·SONICS)` → 음성 EER 0.2123 → 0.1806.
+
+### 5.5 구조가 실험 공간을 막았다
+
+축마다 모델 하나씩 꽂는 구조라 **제출 한 번에 한 군데밖에 못 바꿨다.**
+그래서 25번 냈다. 그리고 그 구조 때문에 **시도조차 안 해본 것**이 있다 —
+예: 우리 최고 점수인 **보컬 스템 DF-Arena(0.2180)를 MUSIC 열에 넣기**. AI 노래가
+많다면 그게 MERT(0.3796)보다 나을 수 있는데, "음악 열엔 음악 모델" 이라는 구조가
+발상 자체를 막았다.
+
+**사용자 지시(두 번): 한 번에 한 부품만 바꾸는 A/B 제출 금지. 구조를 바꿔라.**
+
+---
+
+## 6. 현재 설계 (제출물이 실제로 하는 일)
+
+`submit_hybrid/script.py` 하나가 전부다 (self-contained, `src/` import 금지).
+
+```
+파일 하나
+ ├ PANNs Cnn14        → VOICE_PRESENT_PROB, MUSIC_PRESENT_PROB        (CPS 두 열)
+ ├ HTDemucs           → 보컬 스템 / 반주 스템
+ ├ DF-Arena 1B (제로샷) on 보컬 스템, 4.0375초 창, 평균   → VOICE_FAKE_PROB   0.2180
+ ├ MERT-95M + 0.2M 헤드 on 원본 혼합음, 30초 평균풀링     → MUSIC_FAKE_PROB   0.3796
+ └ DF-Arena 파인튜닝 헤드 on 원본 혼합음, 창 max          → FILE_FAKE_PROB    0.3117
+```
+
+핵심 설정 (파일 상단 블록):
+```python
+VOICE_AGG = "mean"      VOICE_SOURCE = "df"      MUSIC_SOURCE = "mert"
+FILE_SOURCE = "df_tuned"  FULL_AGG = "max"       MUSIC_GATE = False
+SEG_HOP_DIV = 1         PRESENCE_TH = 0.5        VOICE_CONST = None
+FILE_PROBE = None       PRESENCE_PROBE = None
+```
+
+중요한 내부 사실:
+- `SEGMENT_SAMPLES = 64600` (4.0375초). DF-Arena 학습 길이와 같다.
+- **DF-Arena SSL 한 번이면 원래 헤드와 파인튜닝 헤드를 둘 다 뽑을 수 있다.**
+  공유 구간은 `ssl_model → get_attenF1D → fc0/sig 가중합 → sum`. 그 뒤 conformer 만 다르다.
+  `get_attenF1D` 는 배치 안전하므로 창을 묶어 넣을 수 있다.
+- 모델 패키지 5.2GB, 실행 **20분 25초** / 한도 60분 → **약 40분 여유**.
+- `label2id {"bonafide":1,"spoof":0}` → DF-Arena 는 logits[:,0] 이 spoof.
+- AntiDeepfake 는 **인덱스 0 이 spoof** (라벨 아는 60개로 실측 확정, `ANTIDF_SIGN=-1`).
+- 이 3080 에서는 `torch.backends.cudnn.enabled = False` 가 필요하다 (conv1d 가 터진다).
+
+---
+
+## 7. 2026-09-11 에 새로 만든 것
+
+| 파일 | 하는 일 |
+|---|---|
+| `scripts/make_holdout_split.py` | 풀을 학습/검증으로 가른다. **데이터셋·파일·생성기 겹침을 강제 검사**하고 어기면 실패. 라벨 애매한 재합성은 양쪽에서 제외. `pool_train.csv` 51,826 / `pool_val.csv` 35,628 생성됨 |
+| `scripts/reverse_eval.py` | **검증셋 합격 판정기.** 출처군 비율을 조절해 리더보드 실측 EER 을 재현할 수 있는지 본다. 재현 못 하면 그 검증셋으로는 아무것도 고르면 안 된다 |
+| `scripts/score_bank.py` | 검증셋 전체에 모델 8개 점수를 뽑아 캐시. **`submit_hybrid/script.py` 를 그대로 import** 하므로 학습용 점수와 제출용 점수가 물리적으로 같은 코드다 |
+| `scripts/convert_antideepfake.py` | AntiDeepfake(fairseq 키) → HuggingFace Wav2Vec2Model. 431키 중 422키 이동, `strict=True` 통과. 평가 서버에 fairseq 를 못 깔기 때문에 필요 |
+| `scripts/eval_antideepfake.py` | 변환 모델 검증 + spoof 인덱스 판정 |
+| `scripts/eval_sonics.py` | SONICS 제로샷 평가 |
+| `scripts/patch_zip_script.py` | 5.7GB zip 에서 `script.py` 만 갈아끼운다. 나머지는 압축 바이트 그대로 복사(zip64 처리 포함). 재빌드 15분 → 5분 |
+| `scripts/fetch_fmc_loop.ps1` | FakeMusicCaps 다운로드 루프. curl 내부 `--retry` 가 윈도우에서 `-C -` 와 충돌해 "Failed seeking to end of file" 로 헛돌기 때문에, curl 을 매번 새로 띄운다 |
+| `submit_hybrid/script.py` 의 `ScoreBank` | 모델 8개를 한 번에 들고 파일 하나에서 17개 점수를 뽑는다. 배치 + fp16. **아직 미검증** — 25개 시험 중 사용자 요청으로 중단됨 |
+
+`submit_hybrid/script.py` 에 추가된 설정 (아직 제출 안 한 것 포함):
+```
+MUSIC_SOURCE   "sonics" | "sonics_stem" | "sonics_ens" | "mert_stem"
+VOICE_SOURCE   "antidf" | "df_antidf_ens"
+SCORE_BATCH=8  SCORE_FP16=True  ANTIDF_SIGN=-1  SONICS_ENS_W  ANTIDF_ENS_W
+```
+
+새 모델 (전부 `docs/sources.md` 기록 완료):
+- `awsaf49/sonics-spectttra-alpha-120s` — **MIT**, AI 노래 탐지(ICLR 2025), 16kHz·120초, 18.7M.
+  코드는 `submit_hybrid/model/sonics_pkg/` 에 벤더링. timm 3개 함수는 `_timm_shim.py` 로 대체,
+  torchvision 쓰는 AugmentLayer 는 통과 계층으로 교체. state_dict 144/144 일치 확인.
+- `SpeechAntiSpoofingBenchmarks/MMS-300M-AntiDeepfake` — **CC-BY-NC-SA-4.0**, 1.26GB.
+  `models/antideepfake_mms300m/`, `submit_hybrid/model/antideepfake/` 에 변환본.
+  공개 실측(EER%): **DeepVoice 4.62 vs DF-Arena 8.29**, ODSS 0.57 vs 4.19, XMAD 0.92 vs 1.86,
+  InTheWild 4.83 vs 0.86, ArAD 6.03 vs 3.72 → **우열이 뒤집힌다 = 오차가 독립적이다.**
+
+---
+
+## 8. FakeMusicCaps 확보 완료 (2026-09-11 17:06)
+
+### 무엇이 들어왔나
+
+```
+data/external/raw/fakemusiccaps/FakeMusicCaps.zip   12,889,873,014 bytes (12.00 GiB)
+  Zenodo 15063698 · CC-BY-NC-4.0 · 데이콘이 CC-BY-NC 사용 가능하다고 공식 답변함
+  해제하면 27,605개 / 16.59 GiB
+```
+
+| 생성기 | 개수 | 크기 |
+|---|---|---|
+| `MusicGen_medium` | 5,521 | 3.35 GiB |
+| `audioldm2` | 5,521 | 3.29 GiB |
+| `musicldm` | 5,521 | 3.29 GiB |
+| `mustango` | 5,521 | 3.37 GiB |
+| `stable_audio_open` | 5,521 | 3.29 GiB |
+
+**전부 텍스트→음악(text-to-music) 모델이다.** 우리가 만든 가짜는 전부 노래
+생성기(ACE-Step / Suno / Udio)였고 반주·BGM·효과음 계열은 0개였다.
+5.2 절에서 증명한 그 구멍을 정확히 메운다. **생성기가 1종 → 6종이 된다.**
+
+MusicCaps 캡션 기반이라 원본 캡션과 YouTube ID(파일명)가 그대로 붙어 있다.
+같은 ID 가 5개 생성기에 전부 있으므로 **같은 캡션에서 나온 5개를 홀드아웃할 때
+같은 쪽으로 몰아야 한다** — 안 그러면 캡션 누수가 생긴다.
+
+### 다운로드가 왜 오래 걸렸나 (같은 실수 반복 방지)
+
+```
+Cloudflare    27.2 MB/s   ← 우리 회선 실력
+HuggingFace    0.83
+GitHub         0.51
+Zenodo         0.22       ← 여기
+```
+
+회선은 멀쩡하다. Zenodo 가 CDN 없이 CERN 에서 직접 서빙해서 **연결당** 0.22MB/s 로
+묶인다. 그런데 **IP 당 제한이 아니다** — 8개 동시 연결을 걸면 각각 0.22 가 그대로
+나와 합계 1.75MB/s 다. 실측으로 확인했다.
+
+```
+순차   0.18 MB/s  → 남은 5.4GB 에 8.5시간
+8병렬  1.83 MB/s  → 56분에 완료
+```
+
+**`scripts/fetch_fmc_parallel.ps1`** 이 그 구현이다. CtrSVDD(8.35GB)도 Zenodo 라
+나중에 받을 때 URL·크기만 바꿔 쓰면 된다.
+
+걸렸던 함정 셋:
+1. **`curl -C -` 와 `-r` 은 같이 못 쓴다** ("--continue-at is mutually exclusive
+   with --range"). 그래서 이어받기 대신 남은 구간을 87MiB 조각 64개로 쪼개고
+   8개씩 돌린다. 조각이 실패하면 그것만 다시 받고, 완성된 건 크기로 판별해 건너뛴다.
+2. **`.ps1` 은 UTF-8 BOM 으로 저장해야 한다.** Windows PowerShell 5.1 은 BOM 없는
+   UTF-8 을 ANSI 로 읽어서 한글 주석이 깨지고 파싱이 실패한다. 첫 실행이 조용히
+   죽은 원인이었다.
+3. curl 내부 `--retry` 는 윈도우에서 `-C -` 와 충돌해 "Failed seeking to end of
+   file" 로 **48분간 헛돌았다.** 프로세스가 살아있다고 일하는 것이 아니다 —
+   로그와 산출물 크기로 확인할 것. 또 **Windows 는 열려 있는 파일의 디렉터리
+   크기를 갱신하지 않는다.** `Get-ChildItem` 이 0 을 보여줘도 실제로는 받고 있을
+   수 있다. `stat` 이나 파일을 직접 열어 길이를 읽어라.
+
+### 아직 안 한 것
+
+압축 해제 → 정규화 → 풀 편입 → 홀드아웃 재배분 → 역설계 재판정.
+9절 1~4번이 그대로 남아 있다.
+
+---
+
+## 9. 다음에 할 일 (순서 지킬 것)
+
+**제출은 검증셋이 합격할 때까지 하지 않는다.** 저울 없이 내는 것이 25번 해서 185등이었다.
+
+1. **FakeMusicCaps 압축 해제 + 정규화** (CPU 무겁다, 시작 전 사용자에게 물어볼 것)
+2. **풀 편입 → `make_holdout_split.py` 재실행.** 생성기 6종 중 2~3종을 검증 전용으로.
+   그래야 FM 검증 표본이 처음으로 0 이 아니게 된다
+3. **검증셋 재구성** (`compose_dataset.py --fake-datasets/--real-datasets` 로 홀드아웃 강제)
+4. **`score_bank.py` 로 점수 캐시** → **`reverse_eval.py` 합격 판정**
+   - 합격 → 5번으로
+   - 불합격 → CtrSVDD(AI 노래 8.35GB, CC-BY-NC-**ND**) · MLAAD v5(다국어 TTS) 추가 후 재판정
+   - 받을 곳: `github.com/XIAOYixuan/AUDDT` 의 `download/` 에 35종 스크립트가 있다
+     (get_ctrsvdd · get_mlaad-v5 · get_codecfake · get_envsdd · get_diffssd · get_speechfake …)
+5. **구조 변경 완성** — 구간×성분 단위 채점
+   ```
+   4초 창(50% 겹침)마다 → PANNs 존재 + DF-Arena 2헤드 + AntiDeepfake + MERT/SONICS
+   → 창 단위 작은 결합기(파라미터 수십 개) → 창별 P(음성가짜), P(음악가짜)
+   VOICE = 음성 있는 창들만 집계 / MUSIC = 음악 있는 창들만 / FILE = 1−Π(1−p)
+   ```
+   부분 합성(40배 열화), 순차 혼합, AI 노래, 모델 사각지대를 **한 번에** 처리한다.
+   축을 따로 고칠 수 없는 구조라 "1개씩 바꾸기" 가 구조적으로 불가능해진다.
+   결합기 가중치는 **우리 데이터가 아니라 3절의 리더보드 실측 EER 로** 초기화하면
+   누수가 원천적으로 불가능하다.
+6. 시간 예산 재확인 (현재 20분 25초 사용, 40분 여유). 넘으면 배치·fp16·창 수 조절
+7. 로컬에서 이긴 것만 제출
+
+---
+
+## 10. 지켜야 할 제약 (어기면 사용자가 지적했던 것들)
+
+- **bash 의 `/tmp` 은 C 드라이브다** (`C:\Users\nthin\AppData\Local\Temp`).
+  큰 임시 파일은 `data/external/tmp`(E:) 나 세션 스크래치패드에 쓸 것.
+- **C 드라이브에 쓰지 말 것.** `validate_submit.py` 가 시스템 TEMP(C:)에 6GB 씩
+  풀고 있었고 13.3GB 를 흘렸다. `data/external/tmp`(E:)로 고쳤다.
+- **GPU 는 BlackBox(`D:\ORCA\BlackBox_Model`)와 공유한다.** 쓰기 전에 `nvidia-smi` 로
+  확인하고, 남이 쓰면 얹지 말 것. 2026-09-11 02:34 에 겹쳐서 **GPU 가 버스에서 떨어졌다**
+  (`nvlddmkm` id=153, "GPU is lost"). 재부팅으로만 복구된다.
+- **GPU 를 피한다고 CPU 로 우회하지 말 것.** DF-Arena 1B fp32 는 RAM 10GB 를 넘게 먹는다.
+  31.8GB 시스템에서 BlackBox 9GB 와 겹쳐 터졌다. 우회 전에 RAM 도 볼 것.
+- **부팅 후 `nvidia-smi -pl 250`** (관리자 권한). 재부팅마다 320W 로 초기화되고,
+  이 카드는 전원 문제로 Kernel-Power 41 이 반복됐다.
+- **무거운 작업은 시작 전에 물어볼 것.** 사용자가 게임/다른 작업 중일 수 있다.
+- **한 번에 한 부품만 바꾸는 A/B 제출 금지.** 사용자가 두 번 지시했다.
+- 사용자가 명시적으로 지시한 것을 내 판단으로 바꾸지 말 것. 우려가 있으면 말하고,
+  사용자가 다시 확인하면 그대로 실행한다.
+- `/browse` 스킬(gstack)로만 웹을 본다. `mcp__claude-in-chrome__*` 금지.
+- AI Hub 데이터는 **국외 반출 금지** → 해외 클라우드 GPU 불가. 로컬 학습만.
+- 백그라운드 작업을 파이프(`| tail`)로 걸면 출력이 버퍼링돼 진행이 안 보인다.
+  로그 파일로 리다이렉트할 것.
+- 프로세스가 살아있다고 일하는 것이 아니다. **로그와 산출물 크기로 확인할 것.**
+  (curl 이 48분간 살아있으면서 진행 0 이었던 사례)
+
+---
+
+## 11. 데이터·모델 저장 위치
+
+### 드라이브 구조
+
+```
+D:\ORCA\Deepvoice_Model\          코드·문서·학습 체크포인트 (D: 여유 7GB — 거의 꽉 참)
+  └ data\external  ──정션──▶  E:\dacon236749_data\     (E: 1.9TB, 여유 약 116GB)
+C:\                             쓰지 말 것. 사용자 지시
+```
+
+`data/external` 은 심볼릭 링크가 아니라 **정션**이다. 실제 경로는 `E:\dacon236749_data`.
+크기를 잴 때는 `E:\dacon236749_data` 를 직접 가리켜라 — 일부 도구가 정션을 못 따라간다.
+
+### data/external (= E:\dacon236749_data) 최상위
+
+| 폴더 | 크기 | 파일 | 내용 |
+|---|---|---|---|
+| `aihub/` | **192.79 GB** | 6,399 | AI Hub 원천 압축본. **국외 반출 금지** |
+| `feats/` | 72.98 GB | 1,266 | SSL 특징 캐시 (mmap 학습용) |
+| `raw/` | 61.51 GB | 23,232 | 공개 데이터셋 원본 |
+| `packages/` | 44.79 GB | 8 | 제출 zip |
+| `hf-cache/` | 29.47 GB | 128 | HuggingFace 캐시 (생성 모델 위주) |
+| `interim/` | 28.33 GB | 101,100 | 정규화된 16kHz flac + 매니페스트 |
+| `generated/` | 26.30 GB | 46,235 | 합성 학습·검증 데이터셋 |
+| `models/` | 8.37 GB | 42 | ACE-Step 등 생성 모델 |
+| `submitted/` | 6.63 GB | 3 | 실제 제출한 zip 보관 |
+| `tmp/` | 5.77 GB | 52 | 검증용 임시 압축해제 (C: 대신 여기) |
+| `features/` | 2.13 GB | 9 | 구버전 특징 |
+| `old_submit/` | 1.49 GB | 12 | 구버전 제출물 |
+| `torch-cache/` | 0.66 GB | 8 | torch hub (demucs 등) |
+
+### 공개 데이터셋 원본 — `data/external/raw/`
+
+| 폴더 | 크기 | 파일 | 무엇 | 라이선스 |
+|---|---|---|---|---|
+| `musan/` | 9.28 GB | 996 | MUSAN (음악·음성·잡음) | CC-BY-4.0 |
+| `dacon-open/` | 8.91 GB | 35 | 대회 배포 `open.zip` 해제본 + 베이스라인 | 대회 |
+| `fma-small/` | 7.43 GB | 8,003 | Free Music Archive (진짜 음악) | CC |
+| `asvspoof2019-hf/` | 7.03 GB | 9 | ASVspoof2019 LA (HF parquet) | ODC-BY |
+| `asvspoof2019-la/` | 5.91 GB | 1 | ASVspoof2019 LA 원본 zip | ODC-BY |
+| **`fakemusiccaps/`** | **5.60 GB** | 1 | **다운로드 중 (12GB 목표)** | CC-BY-NC-4.0 |
+| `aihub-kpop-loop/` | 4.86 GB | 4,379 | AI Hub K-pop 루프 (정규화 전 추출본) | AIHub-NIA |
+| `sonics/` | 3.57 GB | 5,001 | SONICS (Suno/Udio 노래) | CC-BY-NC-4.0 |
+| `fma-metadata/` | 1.36 GB | 13 | FMA 메타데이터 | CC |
+| `acestep-outputs-raw/` | 1.34 GB | 500 | 우리가 ACE-Step 으로 생성한 원본 | Apache-2.0 (모델) |
+| `zeroth-korean/` | 0.72 GB | 1 | 한국어 음성 | CC-BY-4.0 |
+| `aihub-gugak-score-audio/` | 0.66 GB | 300 | AI Hub 국악 | AIHub-NIA |
+| `elevenlabs/` | 0.31 GB | 1 | ElevenLabs TTS 표본 | HF 데이터셋 |
+| `aihub-counsel-voice/` | 0.29 GB | 3,990 | AI Hub 상담 음성 (추출본) | AIHub-NIA |
+| `mlaad-sample/` | 0 GB | 0 | **비어 있음** — MLAAD 는 아직 안 받았다 |
+| `open.zip` | 4.25 GB | — | 대회 배포 원본 |
+| `sources.json` | — | — | 데이터셋 출처 기록 |
+
+`raw/` 는 **원본**, 여기서 16kHz flac 으로 정규화한 것이 `interim/` 이다.
+학습·검증에 실제로 쓰이는 것은 `interim/` 과 `generated/` 다.
+
+### AI Hub 원천 — `data/external/aihub/` (192.79 GB)
+
+| 폴더 | 크기 | 비고 |
+|---|---|---|
+| `aihub-counsel-voice/` | 100.96 GB | 전화 상담 음성 (19개 압축 파일) |
+| `aihub-kpop-loop/` | 71.30 GB | K-pop 루프 (353개) |
+| `aihub-gugak-score-audio/` | 19.20 GB | 국악 악보·음원 (21개) |
+| `aihub-korean-speech/` | 1.32 GB | 한국어 음성 (6,006개) |
+
+**국외 반출 금지 라이선스다.** 해외 클라우드 GPU 로 옮기면 위반이다. 로컬 학습만.
+API 키는 환경변수에만 두고 저장소에 절대 쓰지 않는다.
+
+### 합성 데이터셋 — `data/external/generated/`
+
+오디오는 split 폴더 안에, 라벨 `<split>_labels.csv` 는 `generated/` 바로 아래 있다.
+
+| split | 크기 | 파일 | 비고 |
+|---|---|---|---|
+| `train` ~ `train6` | 2.8~4.0 GB | 5,000~7,000 | 세대별 학습셋 |
+| `val` ~ `val6` | 0.5~0.9 GB | 900~1,500 | **val4/val6 는 학습과 29~32% 겹침** |
+| `partial_train` / `partial_val` | 0.34 GB | 1,217 | 부분 합성(창 단위 라벨) |
+| `val_eval`, `val_mix`, `_probe` | — | — | 구버전 |
+
+**주의: 이 split 들은 전부 5.1 절의 누수가 있다.** `make_holdout_split.py` 로
+`pool_train.csv`/`pool_val.csv` 를 새로 만들어 뒀으니 거기서 다시 합성해야 한다.
+
+### 특징 캐시 — `data/external/feats/`
+
+| 이름 | 크기 | 무엇 |
+|---|---|---|
+| `gen_train*`, `gen_val*` | 10.9 / 1.6~2.2 GB | DF-Arena SSL 특징 (mmap). 헤드 학습용 |
+| `partial_train`, `partial_val` | 4.2 / 0.4 GB | 부분 합성용 |
+| `asvspoof_min` | 6.32 GB | ASVspoof 최소셋 |
+| `mert_train4/5/6`, `mert_val4/5/6` | 0.00~0.03 GB | MERT 임베딩 (768차원 평균풀링) |
+| `*_330m` | — | MERT-330M (1024차원) 판 |
+
+### 사전학습 모델 — 다섯 군데에 나뉘어 있다
+
+**1) `submit_hybrid/model/` — 제출 zip 에 실제로 들어가는 것 (D:)**
+
+| 항목 | 크기 | 무엇 | 라이선스 |
+|---|---|---|---|
+| `df_arena_1b/` | 4.28 GB | DF-Arena 1B (베이스라인 동봉본) | 자체, 비상업 |
+| `antideepfake/` | 1.18 GB | MMS-300M-AntiDeepfake (HF 키 변환본) | CC-BY-NC-SA-4.0 |
+| `head_tuned.pt` | 0.69 GB | 우리가 파인튜닝한 DF-Arena 헤드 (FILE 축) | 자체 |
+| `mert/` | 0.35 GB | MERT-v1-95M | CC-BY-NC-4.0 |
+| `panns/` | 0.30 GB | PANNs Cnn14 — 존재 판별 | Apache-2.0 |
+| `htdemucs/` | 0.08 GB | HTDemucs — 스템 분리 | MIT |
+| `sonics/` | 0.07 GB | SONICS SpecTTTra-α-120s | MIT |
+| `sonics_pkg/` | 0.00 GB | SONICS 코드 벤더링 (timm·torchvision 제거판) | MIT |
+| `music_mert.pt` | 0.00 GB | MERT 위 0.2M 음악 헤드 (MUSIC 축) | 자체 |
+| `head_mel.pt` | 0.00 GB | log-mel CNN (현재 미사용) | 자체 |
+
+합계 약 7.2 GB → zip 5.2~5.7 GB. 한도 10GB / 해제 32GB.
+`head_voice.pt`(0.69GB) 는 미사용이라 `models/_stash/head_voice_submit.pt` 로 뺐다.
+
+**2) `E:\ORCA\models\hf\hub` — `HF_HOME` 환경변수가 가리키는 곳**
+
+```
+HF_HOME = E:\ORCA\models\hf
+```
+
+| 항목 | 크기 |
+|---|---|
+| `models--Gustking--wav2vec2-large-xlsr-deepfake-audio-classification` | 1.18 GB |
+| `models--SpeechAntiSpoofingBenchmarks--MMS-300M-AntiDeepfake` | 1.18 GB |
+| `models--MelodyMachine--Deepfake-audio-detection-V2` | 0.35 GB |
+| `models--AI-Music-Detection--ai_music_detection_large_60s` / `_10.24s` | 0.34 / 0.32 GB |
+| `models--awsaf49--sonics-spectttra-gamma-120s` / `alpha-120s` | 0.09 / 0.07 GB |
+| `datasets--skypro1111--elevenlabs_dataset` | 0.31 GB |
+
+**함정**: `os.environ.setdefault("HF_HOME", ...)` 는 이미 설정돼 있어서 무시된다.
+우리 캐시를 강제하려면 `os.environ["HF_HOME"]` 로 덮어써야 한다 (MusicGen 11GB 재다운로드 사고 원인).
+심볼릭 링크가 안 돼서 캐시가 중복 저장된다는 경고가 뜨는데, 동작에는 문제 없다.
+
+**3) `data/external/hf-cache/hub` — 생성 모델 위주 (E:)**
+
+| 항목 | 크기 | 용도 |
+|---|---|---|
+| `models--facebook--musicgen-medium` | 11.14 GB | 가짜 음악 생성 (708초/곡 — 너무 느려 포기) |
+| `datasets--SpeechAntiSpoofingBenchmarks--ASVspoof2021_DF` | 8.01 GB | ASVspoof2021 DF 평가셋 (W안에 씀) |
+| `models--Systran--faster-whisper-large-v3` | 3.63 GB | (다른 용도) |
+| `models--facebook--wav2vec2-xls-r-300m` | 2.36 GB | SSL 백본 |
+| `models--nlpai-lab--KURE-v1` | 2.13 GB | (다른 용도) |
+| `models--m-a-p--MERT-v1-330M` | 1.18 GB | MERT 대형판 |
+| `models--m-a-p--MERT-v1-95M` | 0.35 GB | MERT 기본판 (제출본의 원본) |
+| `models--charactr--vocos-mel-24khz` | 0.05 GB | Vocos 보코더 (재합성 데이터 생성용) |
+
+**4) `data/external/models/` — 생성 모델 (8.37 GB)**
+
+| 항목 | 크기 | 비고 |
+|---|---|---|
+| `ace-step-v1-3.5b/` | 7.71 GB | 가짜 음악 생성기. Apache-2.0. **우리 FM 데이터 전부가 여기서 나왔다** |
+| `aimusic/` | 0.66 GB | AI 음악 AST 탐지기 (Q안에서 짐, EER 0.4539) |
+| `aasist/` | 0.00 GB | AASIST (탐색만 하고 미채택) |
+
+**5) `D:\ORCA\Deepvoice_Model\models\` — 우리가 학습시킨 체크포인트 (12.19 GB, 42개)**
+
+```
+head_tuned_O.pt          O안 헤드 (FILE 축, epoch 3, 검증 EER 0.0600)   ← 실제 사용
+music_mert.pt            X안 음악 헤드 (MERT 위, epoch 29)              ← 실제 사용
+antideepfake_mms300m/    AntiDeepfake 변환본 (model.safetensors + head.pt)
+head_init.pt             DF-Arena 체크포인트에서 뽑은 헤드 초기값 (0.69GB)
+head_*.pt / music_*.pt   실험용 (RawBoost, 부분합성, 출처균등, 330M 등)
+_stash/                  미사용 체크포인트 보관
+```
+
+### 제출 패키지 — `data/external/packages/` (44.79 GB)
+
+| 파일 | 크기 | 상태 |
+|---|---|---|
+| `submit_X_mert.zip` | 5.74 GB | **현재 최고 0.7171** |
+| `submit_CC_sonics.zip` | 5.17 GB | 제출함 (0.7140) |
+| `submit_DD_musicduo.zip` | 5.17 GB | 검증 미완, 미제출 |
+| `submit_BB_musicens.zip` | 5.74 GB | 검증 통과, 미제출 |
+| `submit_Z_gatemert.zip` | 5.74 GB | 검증 통과, 미제출 |
+| `probeB1/B2/B3.zip` | 5.74 GB ×3 | 진단용, B1 만 제출 |
+
+진 안들(T/U/V/W/Y/AA, 구 probe1~3)은 2026-09-11 에 지웠다. `script.py` 설정만
+바꾸면 재빌드되고, `scripts/patch_zip_script.py` 를 쓰면 5분이면 된다.
+실제 제출한 zip 은 `data/external/submitted/` 에도 보관돼 있다.
+
+### 아직 안 받은 것 (9절 4번에서 필요할 수 있다)
+
+| 데이터셋 | 크기 | 라이선스 | 채우는 구멍 |
+|---|---|---|---|
+| CtrSVDD (SVDD 2024 test) | 8.35 GB | CC-BY-NC-**ND**-4.0 | **AI 노래 보컬** |
+| MLAAD v5 | 언어별 | — | 다국어 TTS (한국어 포함) |
+| CodecFake | — | — | 재합성 라벨의 정답지 |
+| EnvSDD / DiffSSD / SpeechFake / DFADD | — | — | 기타 생성 계열 |
+
+전부 `github.com/XIAOYixuan/AUDDT` 의 `download/` 에 받는 스크립트가 있다 (35종).
+Zenodo 는 0.23MB/s 로 느리니 시간을 잡고 시작할 것.
+ND(변경금지) 라이선스는 2차 평가 자료 제출 때 **원본 그대로만** 낼 수 있다.
+섞거나 증강한 파생물을 제출하면 위반이므로, 원본 + 우리 전처리 스크립트를 함께 내는 형태로 가야 한다.
+
+---
+
+## 12. 파일 지도
+
+```
+submit_hybrid/script.py            제출 스크립트 (self-contained). 약 1,360행
+submit_hybrid/model/               df_arena_1b · htdemucs · panns · mert · sonics(+pkg)
+                                   · antideepfake · head_tuned.pt · music_mert.pt
+COMPETITION.md                     규정 단일 기준
+docs/HANDOFF.md                    이 파일
+docs/diagnosis_2026-09-11.md       근본 원인 진단 (근거 포함)
+docs/submission_log.md             제출 이력 원문 (1,989행)
+docs/sources.md                    사전학습 모델·외부 데이터 출처 (2차 평가 제출용)
+scripts/                           7절 표 참고
+data/external/                     E: 로 걸린 정션
+  interim/pool_manifest.csv        99,073행 풀
+  interim/pool_train.csv|pool_val.csv   홀드아웃 분할 결과
+  generated/<split>/ + <split>_labels.csv
+  packages/*.zip                   제출 패키지
+  raw/fakemusiccaps/               다운로드 중
+models/                            학습된 헤드 체크포인트들
+docs/{mert,sonics,antidf}_val4.json   캐시된 점수 (val4 1,200개)
+```
+
+검증 통과했지만 **미제출**인 패키지:
+`submit_BB_musicens.zip`(음악=MERT+df_tuned), `probeB2.zip`(진단 2종),
+`submit_Z_gatemert.zip`(파일=규칙 게이트), `submit_DD_musicduo.zip`(검증 미완).
+**단, 이들은 전부 "한 군데만 바꾼" 것이라 사용자 지시상 그대로 내면 안 된다.**

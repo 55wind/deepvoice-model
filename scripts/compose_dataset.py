@@ -66,11 +66,67 @@ RECIPES = [
 LABEL_FIELDS = ["ID", "FILE_FAKE", "VOICE_FAKE", "MUSIC_FAKE",
                 "VOICE_PRESENT", "MUSIC_PRESENT"]
 TRACE_FIELDS = ["recipe", "mix_mode", "snr_db", "duration_s",
-                "voice_src", "music_src", "voice_dataset", "music_dataset", "max_tier"]
+                "voice_src", "music_src", "voice_dataset", "music_dataset",
+                "max_tier", "container", "channel"]
+
+# 평가셋 규격에 맞춘 채널·컨테이너 분포 (COMPETITION.md "평가 데이터")
+#   "확장자는 MP3 / WAV / FLAC 등 혼합"
+#   "일부 샘플에 전화채널 오디오 포함 (협대역, 코덱 열화)"
+# 우리 검증셋은 900개 전부 FLAC, 전화채널 0개였다. 그래서 평가셋보다 훨씬
+# 쉬웠고(제로샷 파일 EER 0.1856 vs 실제 0.320) 그 자로 여섯 번 판단했다.
+CONTAINERS = [("flac", 0.34), ("wav", 0.33), ("mp3", 0.33)]
+PHONE_FRAC = 0.15               # 전화채널로 만들 비율
+
+# **채널 열화는 라벨을 바꾸지 않는다.** 규정: "성분을 새로 생성하지 않는
+# 후처리만 적용된 경우는 REAL". 전화망을 거친 진짜 목소리는 여전히 진짜다.
+# 이걸 가짜로 두면 모델이 "코덱 아티팩트 = 가짜" 를 배운다 — 2026-09-07 에
+# 재합성 10,379개를 FAKE 로 준 것이 바로 그 실수였다.
+
+
+def to_phone_channel(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """전화채널을 흉내낸다: 협대역(300~3400Hz) + 8k 왕복 + 약한 압축 왜곡."""
+    from scipy import signal
+
+    lo, hi = 300.0, min(3400.0, SR / 2 - 100.0)
+    sos = signal.butter(4, [lo / (SR / 2), hi / (SR / 2)], btype="band",
+                        output="sos")
+    y = signal.sosfilt(sos, x.astype(np.float64))
+    # 8kHz 로 내렸다 올린다 — 전화망의 표본화율이다.
+    y = signal.resample_poly(y, 1, 2)
+    y = signal.resample_poly(y, 2, 1)[: len(x)]
+    if len(y) < len(x):
+        y = np.pad(y, (0, len(x) - len(y)))
+    # μ-law 양자화(G.711). 코덱 열화의 지배적인 성분이다.
+    mu = 255.0
+    peak = float(np.max(np.abs(y))) or 1.0
+    z = y / peak
+    comp = np.sign(z) * np.log1p(mu * np.abs(z)) / np.log1p(mu)
+    comp = np.round(comp * 127.0) / 127.0
+    z = np.sign(comp) * ((1 + mu) ** np.abs(comp) - 1) / mu
+    return (z * peak * float(rng.uniform(0.7, 1.0))).astype(np.float32)
+
+
+def write_sample(path_noext: Path, wav: np.ndarray, container: str) -> str:
+    """컨테이너별로 저장하고 실제 확장자를 돌려준다."""
+    import soundfile as sf
+
+    if container == "mp3":
+        try:
+            sf.write(str(path_noext.with_suffix(".mp3")), wav, SR, format="MP3")
+            return "mp3"
+        except Exception:
+            container = "wav"       # libsndfile 이 MP3 쓰기를 못 하면 WAV 로
+    if container == "wav":
+        sf.write(str(path_noext.with_suffix(".wav")), wav, SR, subtype="PCM_16")
+        return "wav"
+    sf.write(str(path_noext.with_suffix(".flac")), wav, SR,
+             format="FLAC", subtype="PCM_16")
+    return "flac"
 
 
 def load_pool(split_frac: dict[str, float], seed: int,
-              fake_datasets: set[str] | None = None) -> dict[str, list[dict]]:
+              fake_datasets: set[str] | None = None,
+              real_datasets: set[str] | None = None) -> dict[str, list[dict]]:
     """role 별 파일 목록. 파일 단위로 split 을 갈라 누수를 막는다."""
     if not POOL.is_file():
         sys.exit(f"{POOL} 가 없다. 먼저 `python scripts/normalize_audio.py --all`")
@@ -82,6 +138,11 @@ def load_pool(split_frac: dict[str, float], seed: int,
         # 일반화를 측정할 수 있다. 같은 생성기를 쓰면 지문을 외운 점수가 나온다.
         if fake_datasets is not None and str(r.get("role", "")).startswith("F"):
             if r["dataset"] not in fake_datasets:
+                continue
+        # 진짜도 제한할 수 있어야 한다. 진짜 음악이 6초짜리 악기 루프(AI Hub)로
+        # 쏠려 있으면 "노래=가짜" 지름길이 생긴다 — 가짜 쪽만 노래로 채워지므로.
+        if real_datasets is not None and str(r.get("role", "")).startswith("R"):
+            if r["dataset"] not in real_datasets:
                 continue
         try:
             if float(r["duration_s"] or 0) < 1.0:
@@ -141,6 +202,26 @@ def read_slice(path: Path, want: int, rng: np.random.Generator) -> np.ndarray:
     return wav
 
 
+def pick_readable(pool: list[dict], want: int, rng: np.random.Generator,
+                  bad: set[str], tries: int = 12) -> tuple[dict, np.ndarray]:
+    """풀에서 **읽히는** 파일을 뽑는다.
+
+    깨진 FLAC 이 하나 섞여 있으면 5,000개 구성이 통째로 죽는다(실제로 죽었다).
+    한 파일의 손상이 전체 작업을 멈추게 둘 이유가 없다. 실패한 경로는 bad 에
+    기록해 다시 뽑지 않고, 다른 파일로 대체한다.
+    """
+    for _ in range(tries):
+        it = pool[int(rng.integers(len(pool)))]
+        if it["path"] in bad:
+            continue
+        try:
+            return it, read_slice(INTERIM / it["path"], want, rng)
+        except Exception:
+            bad.add(it["path"])
+    raise RuntimeError(f"읽을 수 있는 파일을 {tries}회 안에 찾지 못했다 "
+                       f"(풀 {len(pool)}개, 손상 {len(bad)}개)")
+
+
 def rms(x: np.ndarray) -> float:
     return float(np.sqrt(np.mean(x ** 2) + 1e-12))
 
@@ -170,7 +251,8 @@ def compose(n: int, split: str, seed: int, fracs: dict[str, float],
             dry_run: bool) -> int:
     """compose.fake_datasets 에 담긴 집합으로 가짜 생성기를 제한한다."""
     rng = np.random.default_rng(seed)
-    by_role = load_pool(fracs, seed, compose.fake_datasets)
+    by_role = load_pool(fracs, seed, compose.fake_datasets,
+                        getattr(compose, "real_datasets", None))
     pools = assign_splits(by_role, fracs)
 
     # 생성기 홀드아웃일 때는 **생성기가 곧 분할 기준**이다. 가짜에까지 해시 분할을
@@ -186,13 +268,40 @@ def compose(n: int, split: str, seed: int, fracs: dict[str, float],
     print(f"split={split} 사용 가능 원본: " +
           "  ".join(f"{k}={v:,}" for k, v in have.items()))
 
-    usable = [r for r in RECIPES
+    # 가중치 덮어쓰기. 지정한 레시피만 남기고 그 비율로 배분한다.
+    recipes = RECIPES
+    ov = getattr(compose, "recipe_weights", None)
+    if ov:
+        recipes = [(r[0], r[1], r[2], r[3], r[4], ov[r[0]])
+                   for r in RECIPES if r[0] in ov]
+        missing = set(ov) - {r[0] for r in RECIPES}
+        if missing:
+            sys.exit(f"모르는 레시피 이름: {sorted(missing)}")
+        print(f"레시피 가중치 덮어씀: {ov}")
+    usable = [r for r in recipes
               if (r[1] is None or have.get(r[1])) and (r[2] is None or have.get(r[2]))]
-    skipped = [r[0] for r in RECIPES if r not in usable]
+    skipped = [r[0] for r in recipes if r not in usable]
     if skipped:
         print(f"원본이 없어 건너뛴 레시피: {', '.join(skipped)}")
     if not usable:
         sys.exit("쓸 수 있는 레시피가 없다. 원본을 먼저 확보할 것")
+
+    # 축 하나가 통째로 비면 **멈춘다** (2026-09-07 추가)
+    #   검증셋을 만들 때 FM 생성기를 지정하지 않아 FM/RS+FM/FS+FM 세 레시피가
+    #   조용히 빠졌다. 로그 한 줄만 찍히고 실행은 성공했다. 그래서 음악 가짜가
+    #   학습셋 40% / 검증셋 9% 인 채로 엿새를 갔고, 그 검증셋을 믿고 여섯 번
+    #   제출해 여섯 번 다 졌다.
+    #
+    #   ADS 는 File 0.5 + Voice 0.2 + Music 0.3 이다. 어느 축이든 가짜 예시가
+    #   없으면 그 축의 EER 은 잴 수 없는 값이 된다. 경고로는 부족하다.
+    for axis, need in (("음성", "FS"), ("음악", "FM")):
+        if any(r[0] == need or need in r[0].split("+") for r in usable):
+            continue
+        sys.exit(
+            f"{axis} 축의 가짜({need}) 레시피가 하나도 없다. 이대로 만들면 "
+            f"{axis} EER 을 잴 수 없는 데이터가 나온다.\n"
+            f"  --fake-datasets 에 {need} 역할 데이터셋을 포함시킬 것 "
+            f"(지금 사용 가능: {have.get(need, 0)}개)")
 
     w = np.array([r[5] for r in usable], dtype=float)
     w /= w.sum()
@@ -222,6 +331,7 @@ def compose(n: int, split: str, seed: int, fracs: dict[str, float],
         writer = csv.DictWriter(f, fieldnames=LABEL_FIELDS + TRACE_FIELDS)
         writer.writeheader()
 
+        bad: set[str] = set()
         for i in range(n):
             name, v_role, m_role, v_fake, m_fake, _ = usable[plan[i]]
             dur = float(rng.uniform(MIN_SEC, MAX_SEC))
@@ -230,11 +340,11 @@ def compose(n: int, split: str, seed: int, fracs: dict[str, float],
             v_item = m_item = None
             parts = []
             if v_role:
-                v_item = pools[(v_role, split)][int(rng.integers(len(pools[(v_role, split)])))]
-                parts.append(("v", read_slice(INTERIM / v_item["path"], want, rng)))
+                v_item, w = pick_readable(pools[(v_role, split)], want, rng, bad)
+                parts.append(("v", w))
             if m_role and not (v_role == m_role):     # RV/FV 는 한 파일에 둘 다 들어 있다
-                m_item = pools[(m_role, split)][int(rng.integers(len(pools[(m_role, split)])))]
-                parts.append(("m", read_slice(INTERIM / m_item["path"], want, rng)))
+                m_item, w = pick_readable(pools[(m_role, split)], want, rng, bad)
+                parts.append(("m", w))
 
             snr = ""
             mode = "single"
@@ -257,9 +367,18 @@ def compose(n: int, split: str, seed: int, fracs: dict[str, float],
             # 규정: 음성/음악 중 하나라도 FAKE 면 파일 전체가 FAKE.
             file_fake = int(max(vf * voice_present, mf * music_present))
 
+            # 채널·컨테이너는 **혼합 후** 적용한다. 평가셋도 완성된 오디오가
+            # 그 경로를 거친 것이지, 성분별로 다른 채널을 타지 않는다.
+            channel = "clean"
+            if rng.random() < getattr(compose, "phone_frac", PHONE_FRAC):
+                wav = to_phone_channel(wav, rng)
+                channel = "phone"
             sid = f"{split.upper()}_{i:06d}"
-            sf.write(str(out_dir / f"{sid}.flac"), wav, SR,
-                     format="FLAC", subtype="PCM_16")
+            cnames = [c for c, _ in CONTAINERS]
+            cw = np.array([w for _, w in CONTAINERS], dtype=float)
+            container = write_sample(
+                out_dir / sid, wav,
+                cnames[int(rng.choice(len(cnames), p=cw / cw.sum()))])
 
             tiers = [x["tier"] for x in (v_item, m_item) if x]
             max_tier = max(tiers, key=lambda t: tier_rank.get(t, 0)) if tiers else "A"
@@ -275,6 +394,7 @@ def compose(n: int, split: str, seed: int, fracs: dict[str, float],
                 "voice_dataset": v_item["dataset"] if v_item else "",
                 "music_dataset": m_item["dataset"] if m_item else "",
                 "max_tier": max_tier,
+                "container": container, "channel": channel,
             })
             counts[name] += 1
             if (i + 1) % 500 == 0:
@@ -284,6 +404,10 @@ def compose(n: int, split: str, seed: int, fracs: dict[str, float],
     print(f"라벨: {label_path}")
     for k in sorted(counts):
         print(f"  {k:<10} {counts[k]:>6,}")
+    if bad:
+        print(f"손상돼 건너뛴 원본 {len(bad)}개:")
+        for b in sorted(bad)[:10]:
+            print(f"  {b}")
     return 0
 
 
@@ -298,14 +422,38 @@ def main() -> int:
     ap.add_argument("--train-frac", type=float, default=0.8)
     ap.add_argument("--dry-run", action="store_true", help="배분만 보고 생성은 안 한다")
     ap.add_argument("--fake-datasets", default=None,
-                    help="가짜(FS/FM)를 이 데이터셋들로만 제한. 콤마 구분. "
+                    help="가짜(FS/FM/FV)를 이 데이터셋들로만 제한. 콤마 구분. "
                          "생성기 홀드아웃 검증에 쓴다")
+    ap.add_argument("--real-datasets", default=None,
+                    help="진짜(RS/RM/RV)를 이 데이터셋들로만 제한. 콤마 구분. "
+                         "진짜·가짜의 보컬 비율을 맞출 때 쓴다")
+    ap.add_argument("--recipe-weights", default=None,
+                    help="레시피 가중치를 덮어쓴다. 예: 'FV=0.34,RV=0.30,RM=0.18,FM=0.18'. "
+                         "음악 축 전용 데이터를 만들 때 쓴다 — 기본 배분은 FV 가 6% 라 "
+                         "SONICS 5,000곡 중 372개만 쓰인다")
+    ap.add_argument("--phone-frac", type=float, default=PHONE_FRAC,
+                    help="전화채널로 만들 비율. 평가셋에 '일부 포함'이라 "
+                         "명시돼 있는데 우리 검증셋에는 0개였다. "
+                         "라벨은 바뀌지 않는다 — 채널 열화는 후처리다")
     args = ap.parse_args()
     compose.fake_datasets = (
         {s.strip() for s in args.fake_datasets.split(",") if s.strip()}
         if args.fake_datasets else None)
+    compose.real_datasets = (
+        {s.strip() for s in args.real_datasets.split(",") if s.strip()}
+        if args.real_datasets else None)
+    if compose.real_datasets:
+        print(f"진짜 제한: {sorted(compose.real_datasets)}")
     if compose.fake_datasets:
         print(f"가짜 생성기 제한: {sorted(compose.fake_datasets)}")
+    compose.recipe_weights = None
+    if args.recipe_weights:
+        compose.recipe_weights = {
+            k.strip(): float(v) for k, v in
+            (kv.split("=") for kv in args.recipe_weights.split(",") if kv.strip())}
+    compose.phone_frac = args.phone_frac
+    print(f"전화채널 {args.phone_frac:.0%}  컨테이너 " +
+          " ".join(f"{c}={w:.0%}" for c, w in CONTAINERS))
 
     tf = args.train_frac
     fracs = {"train": tf, "val": round(1 - tf, 4)}

@@ -37,6 +37,7 @@ sys.path.insert(0, str(ROOT / "src"))
 _EXTERNAL = ROOT / "data" / "external"
 GENERATED = (_EXTERNAL / "generated") if _EXTERNAL.exists() else (ROOT / "data" / "generated")
 MODELS = ROOT / "models"
+CACHE = (_EXTERNAL / "features") if _EXTERNAL.exists() else (ROOT / "data" / "features")
 
 SR = 16_000
 SEG = 64_600                      # 4.04초. 베이스라인·AASIST 관례
@@ -94,6 +95,31 @@ def logmel_batch(paths: list[Path], n_mels: int = 80,
                                                hop_length=256, n_mels=n_mels)
             out.append(librosa.power_to_db(m, ref=np.max).astype(np.float32))
     return np.stack(out)
+
+
+def cached_logmel(split: str, paths: list[Path], n_mels: int, segs: int,
+                  aug_rounds: int = 0, seed: int = 0) -> np.ndarray:
+    """log-mel 을 .npy 로 캐싱한다.
+
+    추출에 20분 넘게 걸리는데, 학습이 중간에 끊기면 그걸 처음부터 다시 한다.
+    실제로 한 번 끊겨서 에폭 7에서 전부 날렸다. 구성이 바뀌면(파일 수·mel·구간 수)
+    캐시를 무시하고 다시 뽑는다.
+    """
+    CACHE.mkdir(parents=True, exist_ok=True)
+    tag = f"{split}_mel{n_mels}_s{segs}" + (f"_aug{aug_rounds}" if aug_rounds else "")
+    f = CACHE / f"{tag}.npy"
+    want = len(paths) * segs * (aug_rounds + 1)
+    if f.is_file():
+        a = np.load(f, mmap_mode=None)
+        if len(a) == want:
+            print(f"캐시 사용: {f.name}  {a.shape}", flush=True)
+            return a
+        print(f"캐시 크기 불일치 → 재추출 ({len(a)} != {want})", flush=True)
+    a = logmel_batch(paths, n_mels, aug_rounds=aug_rounds, seed=seed,
+                     segs_per_file=segs)
+    np.save(f, a)
+    print(f"캐시 저장: {f.name}  {a.shape}", flush=True)
+    return a
 
 
 class Head:
@@ -172,9 +198,9 @@ def main() -> int:
     print(f"train {len(tr_paths):,} / val {len(va_paths):,}")
 
     t0 = time.time()
-    Xtr = logmel_batch(tr_paths, args.n_mels, aug_rounds=args.aug, seed=7,
-                       segs_per_file=args.segs)
-    Xva = logmel_batch(va_paths, args.n_mels, segs_per_file=args.segs)
+    Xtr = cached_logmel(args.train_split, tr_paths, args.n_mels, args.segs,
+                        aug_rounds=args.aug, seed=7)
+    Xva = cached_logmel(args.val_split, va_paths, args.n_mels, args.segs)
     mult = args.segs * (args.aug + 1)
     if mult > 1:
         tr_y = np.repeat(tr_y, mult, axis=0)
@@ -216,7 +242,9 @@ def main() -> int:
               f"music {m['music_eer']:.3f}){flag}", flush=True)
 
     MODELS.mkdir(exist_ok=True)
-    out = MODELS / "head_mel.pt"
+    # --tag 를 주면 실험별로 따로 저장한다. 안 그러면 매 실험이 head_mel.pt 를
+    # 덮어써서 실제로 제출한 모델이 무엇이었는지 되짚을 수 없다(이미 한 번 겪었다).
+    out = MODELS / (f"head_mel_{args.tag}.pt" if args.tag else "head_mel.pt")
     torch.save({"state_dict": best_state, "mu": float(mu), "sd": float(sd),
                 "n_mels": args.n_mels, "targets": TARGETS}, out)
     print(f"\n최고 Score {best:.4f}  → {out}")

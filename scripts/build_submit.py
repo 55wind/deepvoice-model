@@ -18,9 +18,11 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "submit"
 
 REQUIRED_TOP = {"model", "script.py", "requirements.txt"}
+# submit_hybrid/ 는 스모크 테스트용 data/·output/ 을 함께 둔다. 제출물이 아니므로
+# 압축에서 빼고, 규격 검사에서도 "규격 외 항목" 으로 보지 않는다.
+LOCAL_ONLY = {"data", "output"}
 ZIP_LIMIT = 10 * 1024**3          # 10GB
 UNPACKED_LIMIT = 32 * 1024**3     # 32GB
 WEIGHT_EXTS = {".pt", ".pth", ".onnx", ".safetensors", ".bin", ".ckpt"}
@@ -35,32 +37,37 @@ def human(n: float) -> str:
     return str(n)
 
 
-def collect() -> list[Path]:
+def collect(src: Path) -> list[Path]:
     files = []
-    for p in sorted(SRC.rglob("*")):
+    for p in sorted(src.rglob("*")):
         if any(part in SKIP for part in p.parts) or p.suffix == ".pyc":
+            continue
+        if p.relative_to(src).parts[0] in LOCAL_ONLY:
             continue
         if p.is_file():
             files.append(p)
     return files
 
 
-def check_structure() -> list[str]:
+def check_structure(src: Path) -> list[str]:
     errors = []
-    top = {p.name for p in SRC.iterdir() if p.name not in SKIP}
+    top = {p.name for p in src.iterdir()
+           if p.name not in SKIP and p.name not in LOCAL_ONLY}
     missing = REQUIRED_TOP - top
     if missing:
         errors.append(f"필수 항목 누락: {sorted(missing)}")
     extra = top - REQUIRED_TOP
     if extra:
         errors.append(f"최상위에 규격 외 항목이 있다 (설치 오류 원인): {sorted(extra)}")
-    if not (SRC / "model").is_dir():
+    if not (src / "model").is_dir():
         errors.append("model/ 이 디렉토리가 아니다")
     return errors
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--src", default=str(ROOT / "submit"),
+                    help="묶을 디렉토리 (기본 submit/, 하이브리드는 submit_hybrid/)")
     ap.add_argument("-o", "--output", default=str(ROOT / "dist" / "submit.zip"))
     ap.add_argument(
         "--allow-empty-model",
@@ -68,14 +75,18 @@ def main() -> int:
         help="model/ 이 비어 있어도 진행 (파이프라인 점검용)",
     )
     args = ap.parse_args()
+    src = Path(args.src).resolve()
+    if not src.is_dir():
+        print(f"ERROR: {src} 가 없다", file=sys.stderr)
+        return 1
 
-    errors = check_structure()
+    errors = check_structure(src)
     if errors:
         for e in errors:
             print(f"ERROR: {e}", file=sys.stderr)
         return 1
 
-    files = collect()
+    files = collect(src)
     weights = [p for p in files if p.suffix in WEIGHT_EXTS]
     if not weights and not args.allow_empty_model:
         print(
@@ -96,8 +107,8 @@ def main() -> int:
 
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for p in files:
-            # arcname에서 submit/ 를 벗겨야 최상위가 model/, script.py, requirements.txt 가 된다.
-            z.write(p, p.relative_to(SRC).as_posix())
+            # arcname에서 소스 디렉토리를 벗겨야 최상위가 model/, script.py, requirements.txt 가 된다.
+            z.write(p, p.relative_to(src).as_posix())
 
     size = out.stat().st_size
     if size > ZIP_LIMIT:

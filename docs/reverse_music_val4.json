@@ -1,0 +1,39 @@
+{
+ "groups": [
+  "-",
+  "aihub-gugak-score-audio",
+  "aihub-kpop-loop",
+  "fma-rm",
+  "gen-acestep-music-val",
+  "gen-encodec24-kpop",
+  "gen-encodec48-music",
+  "gen-encodec48_12k-gugak",
+  "gen-encodec48_3k-kpop",
+  "gen-griffinlim-kpop",
+  "gen-vocos-kpop",
+  "gen-vocos-music",
+  "musan-rm",
+  "proc-resynth-rm"
+ ],
+ "p": [
+  4.3164693738043965e-06,
+  1.5263117203668005e-07,
+  4.777643630283274e-06,
+  1.363541445560691e-05,
+  2.3216886702095325e-07,
+  6.317268931496494e-08,
+  7.232435539411782e-05,
+  9.497549085309314e-06,
+  0.9998028589234774,
+  2.441669685623339e-07,
+  6.465539259519732e-07,
+  6.24068081704683e-05,
+  2.582827772404926e-05,
+  3.015865065765577e-06
+ ],
+ "targets": {
+  "mert_full": 0.3796,
+  "sonics_full": 0.3906
+ },
+ "rms": 0.12183933806986255
+}

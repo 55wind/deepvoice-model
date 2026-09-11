@@ -202,7 +202,7 @@ def main() -> int:
                 "license": f"{lic} (vocoder) + AIHub-NIA (source audio)",
                 "tier": "A",
                 "duration_s": round(len(out) / TARGET_SR, 3),
-                "orig_sr": TARGET_SR,
+                "orig_sr": int(sr),
                 "orig_channels": 1,
                 "orig_format": "FLAC",
             })

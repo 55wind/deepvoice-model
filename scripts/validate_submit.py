@@ -151,6 +151,8 @@ def main() -> int:
     ap.add_argument("zip", nargs="?", default=str(ROOT / "dist" / "submit.zip"))
     ap.add_argument("--data", default=None)
     ap.add_argument("--keep", action="store_true", help="샌드박스를 지우지 않는다")
+    ap.add_argument("--device", default="cuda", choices=["cuda", "cpu"],
+                    help="script.py 에 넘길 장치. 남이 GPU 를 쓰는 중이면 cpu")
     args = ap.parse_args()
 
     zip_path = Path(args.zip)
@@ -168,7 +170,14 @@ def main() -> int:
     print("[1] zip 구조")
     check_zip_structure(zip_path)
 
-    sandbox = Path(tempfile.mkdtemp(prefix="dacon236749_"))
+    # 6GB 패키지를 푼다. 시스템 TEMP 는 C: 라서 여기에 풀면 안 된다
+    # ("c에는 뭐 하지마"). data/external 은 E: 로 걸린 정션이므로 그쪽에 푼다.
+    _ext = ROOT / "data" / "external"
+    _tmp_root = (_ext / "tmp") if _ext.exists() else None
+    if _tmp_root is not None:
+        _tmp_root.mkdir(parents=True, exist_ok=True)
+    sandbox = Path(tempfile.mkdtemp(prefix="dacon236749_",
+                                    dir=str(_tmp_root) if _tmp_root else None))
     try:
         with zipfile.ZipFile(zip_path) as z:
             z.extractall(sandbox)
@@ -187,8 +196,12 @@ def main() -> int:
         print()
         print(f"[2] script.py 실행 (입력 {n_inputs}개)")
         t0 = time.time()
+        # script.py 의 --device 기본값은 cuda 다(평가 서버 기준). 로컬에서 다른
+        # 프로젝트가 GPU 를 쓰고 있으면 --device cpu 로 비켜서 검증할 수 있다.
+        # CUDA_VISIBLE_DEVICES="" 로 카드를 숨기는 방법은 쓰지 말 것 — PANNs 가
+        # map_location=cuda 로 로드하다 죽어서 패키지 결함처럼 보인다(실측 11:55).
         proc = subprocess.run(
-            [sys.executable, "script.py"],
+            [sys.executable, "script.py", "--device", args.device],
             cwd=sandbox,
             capture_output=True,
             text=True,
