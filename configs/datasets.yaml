@@ -4,7 +4,8 @@
 # tier (docs/data_strategy.md §4 판정):
 #   A = CC0 / CC BY / ODC-By / Apache-2.0 / MIT. 저작자 표시만. 무조건 사용 가능.
 #   B = share-alike (CC BY-SA, ODbL). 원본 그대로만 쓰고 파생물은 제출에 넣지 않는다.
-#   C = NC / ND. 동의사항 B-10(b) '제한 없는 권리' 및 B-16 보증과 충돌. 사용 안 함.
+#   C = ND 만 해당. NC 는 2026-08-29 주최측 답변으로 허용됐다 (docs/license_inquiry.md).
+#       ND 는 리샘플·믹스가 전부 파생물이라 '라이선스 조건 준수'가 불가능하다.
 #
 # role: RS 실제음성 | FS 생성음성 | RM 실제음악(무보컬) | FM 생성음악
 #       RV 실제노래 | FV 생성노래 | NOISE | RIR
@@ -130,7 +131,7 @@ datasets:
     license: per-track-CC
     attribution: "Free Music Archive dataset, Defferrard et al. (트랙별 라이선스 별도)"
     phase: 3
-    enabled: false            # 실측 결과 가성비가 나쁘다. 아래 참고
+    enabled: true             # 2026-08-30 재개: NC 허용으로 전체 8,000곡이 열렸다
     size_gb: 7.2
     url: https://github.com/mdeff/fma
     fetch: direct
@@ -141,8 +142,15 @@ datasets:
         Tier A (by / cc-zero / publicdomain)  8,859곡   8.1%
         Tier B (by-sa)                        2,808곡   2.6%
         사용 불가 (NC / ND / downloadonly)   98,060곡  89.4%
-      fma_small 8,000곡 중 쓸 수 있는 건 약 645곡(30초 클립 = 약 5시간)뿐이다.
-      7.2GB 받아서 5시간 얻는 셈이라 이 회선에서는 가성비가 나쁘다.
+      **2026-08-30 재평가.** 위 판정은 tier A/B 만 쓸 때의 계산이었다. 주최측이
+      NC 사용을 허용해(docs/license_inquiry.md) **8,000곡 전부** 쓸 수 있게 됐다.
+
+      왜 지금 필요한가: SONICS 로 가짜 노래 5,000곡을 확보했는데 진짜 노래는
+      MUSAN RV 226곡뿐이라 22:1 이다. 이대로 학습하면 "노래하면 가짜" 지름길이
+      생긴다 — 같은 구조의 실패를 이미 두 번 했다. FMA 8,000곡이 짝을 맞춘다.
+
+      보컬 유무 주석이 없으므로 PANNs 로 음성 존재를 판정해 RV/RM 을 가른다
+      (대회 베이스라인이 쓰는 그 모델이다).
       실제 음악(RM)은 MUSAN music(CC BY 4.0, 42시간, 장르 다양) +
       AI Hub 한국 음악으로 채우는 편이 낫다.
       서양 장르 다양성이 정말 부족하면 그때 fma_full(93GB, 약 8,600곡)을 검토한다.
@@ -206,6 +214,12 @@ datasets:
   #
   # AI Hub 에는 오디오 딥페이크 데이터가 없다(딥페이크는 영상/안면뿐).
   # 따라서 AI Hub 는 REAL 쪽만 공급한다. FAKE 는 §6 자체 생성으로 만든다.
+  #
+  # 2026-09-01: **AI Hub 데이터는 전부 사용 가능**으로 확정. 데이터셋별 이용정책을
+  # 다시 판정하지 않는다(KETI 건 포함). 아래 caveats 중 남는 실제 제약은
+  # no-overseas-transfer 하나다 — 해외 클라우드 GPU 를 쓰지 않는다는 뜻이고,
+  # 로컬 학습만 하는 지금은 걸리지 않는다.
+  # enabled: false 인 항목의 사유는 라이선스가 아니라 **디스크 용량**이다.
 
   - name: aihub-counsel-voice
     tier: A
@@ -352,12 +366,234 @@ datasets:
   # 동의사항 B-10(b) '제한 없는 권리' 표명 및 B-16 독점 소유 보증과 충돌한다.
   # 근거는 docs/data_strategy.md §4.
   - name: sonics
-    tier: C
+    tier: B                      # 2026-08-29 주최측 답변으로 NC 허용 확인
     role: FV
     license: CC-BY-NC-4.0
-    enabled: false
+    attribution: "SONICS: Synthetic Or Not, Rahman et al., arXiv 2408.14080"
+    enabled: true
+    size_gb: 3.79                # part_01 만 받는다 (전체 32.2GB)
     url: https://huggingface.co/datasets/awsaf49/sonics
-    note: AI 생성 노래 97k. 성능상 가장 아깝지만 NC.
+    fetch: direct
+    download: https://huggingface.co/datasets/awsaf49/sonics/resolve/main/fake_songs/part_01.zip
+    archive: zip
+    note: |
+      **실제 Suno 생성곡.** 우리가 ACE-Step 으로 흉내 내려던 것의 원본이다.
+      곡당 약 4분 풀 송, mp3. part_01 하나로 약 4,900곡 330시간 —
+      자체 생성 300곡(100분)의 200배다.
+
+      메타데이터에 no_vocal / algorithm / duration 필드가 있어 거를 수 있다.
+      **진짜 노래(real_songs)는 오디오가 없고 YouTube ID 메타데이터뿐이다.**
+      진짜 쪽은 MUSAN + AI Hub 로 채운다.
+
+      주의: 가짜 노래만 대량으로 넣으면 "노래하면 가짜" 지름길이 생긴다.
+      진짜 노래(MUSAN 보컬 주석)와 반드시 짝을 맞출 것.
+
+  # ===== FakeMusicCaps — 텍스트→음악 5종 (2026-09-11 추가) =====
+  # 왜: 리더보드 실측으로 우리 가짜 음악 생성기가 ACE-Step **하나뿐**이라는 것이
+  #     문제로 드러났다. 정직하게 홀드아웃하면 음악 축 검증 표본이 0개가 된다.
+  #     규정의 음악 정의는 "보컬이 없는 반주·악기음"인데 우리가 만든 건 전부
+  #     노래였다. 이 다섯은 반주·BGM·효과음 계열이라 정의에 훨씬 가깝다.
+  # 전부 16kHz 모노 10초. 평가셋과 같은 샘플레이트라 리샘플 손실이 없다.
+  # 출처: Zenodo 15063698 (FakeMusicCaps.zip 12GB), MusicCaps 캡션 기반.
+  # 주의: 같은 YouTube ID 가 다섯 생성기에 전부 있다. 홀드아웃할 때 같은 ID 는
+  #       반드시 같은 쪽으로 몰아야 캡션 누수가 안 생긴다.
+  - name: fmc-audioldm2
+    tier: B
+    role: FM
+    license: CC-BY-NC-4.0
+    attribution: "FakeMusicCaps, Zenodo 15063698 (AudioLDM2)"
+    enabled: true
+    size_gb: 3.3
+    url: https://zenodo.org/records/15063698
+    fetch: manual
+    note: FakeMusicCaps 의 AudioLDM2 생성분 5,521개. 16kHz 모노 10초.
+
+  - name: fmc-musicgen
+    tier: B
+    role: FM
+    license: CC-BY-NC-4.0
+    attribution: "FakeMusicCaps, Zenodo 15063698 (MusicGen medium)"
+    enabled: true
+    size_gb: 3.3
+    url: https://zenodo.org/records/15063698
+    fetch: manual
+    note: FakeMusicCaps 의 MusicGen medium 생성분 5,521개. 16kHz 모노 10초.
+
+  - name: fmc-musicldm
+    tier: B
+    role: FM
+    license: CC-BY-NC-4.0
+    attribution: "FakeMusicCaps, Zenodo 15063698 (MusicLDM)"
+    enabled: true
+    size_gb: 3.3
+    url: https://zenodo.org/records/15063698
+    fetch: manual
+    note: FakeMusicCaps 의 MusicLDM 생성분 5,521개. 16kHz 모노 10초.
+
+  - name: fmc-mustango
+    tier: B
+    role: FM
+    license: CC-BY-NC-4.0
+    attribution: "FakeMusicCaps, Zenodo 15063698 (Mustango)"
+    enabled: true
+    size_gb: 3.3
+    url: https://zenodo.org/records/15063698
+    fetch: manual
+    note: FakeMusicCaps 의 Mustango 생성분 5,521개. 16kHz 모노 10초.
+
+  - name: fmc-stableaudio
+    tier: B
+    role: FM
+    license: CC-BY-NC-4.0
+    attribution: "FakeMusicCaps, Zenodo 15063698 (Stable Audio Open)"
+    enabled: true
+    size_gb: 3.3
+    url: https://zenodo.org/records/15063698
+    fetch: manual
+    note: FakeMusicCaps 의 Stable Audio Open 생성분 5,521개. 16kHz 모노 10초.
+
+  # ===== MLAAD 한국어 TTS 12종 (2026-09-12 추가) =====
+  # 왜: 우리 풀의 가짜 음성 56,684개가 **전부 영어 ASVspoof** 였고 한국어는
+  #     진짜 쪽에만 있었다(진짜의 22.1%, 가짜의 0.0%). 모델이 "합성 흔적" 대신
+  #     **"한국어면 진짜"** 를 배운다. 국과수 주최 한국어 보이스피싱 대회인데
+  #     평가셋의 한국어 가짜를 전부 진짜로 분류하도록 학습된 셈이었다.
+  #     S안이 로컬 0.0622 -> 실제 0.3442 로 뒤집힌 것이 이것으로 설명된다.
+  # 전부 2025~2026년 TTS 라 ASVspoof(2019~2021)보다 평가셋 시점에 가깝다.
+  # 12종이라 일부를 검증 전용으로 홀드아웃할 수 있다.
+  # 주의: 한국어 발화지만 영어 원본 음성(M-AILABS)에 한국어 전사를 읽힌 것이라
+  #       (is_original_language=False) 원어민 자연발화는 아니다.
+  # 출처: mueller91/MLAAD (HF, gated auto). HF_TOKEN 필요.
+  - name: mlaad-ko-chatterbox-multilingual
+    tier: B
+    role: FS
+    license: CC-BY-NC-4.0
+    attribution: "MLAAD v5, Mueller et al., arXiv 2401.09512 (Chatterbox Multilingual)"
+    enabled: true
+    size_gb: 0.4
+    url: https://huggingface.co/datasets/mueller91/MLAAD
+    fetch: manual
+    note: MLAAD 한국어 Chatterbox Multilingual 합성분 1,000개.
+
+  - name: mlaad-ko-fish-s2-pro
+    tier: B
+    role: FS
+    license: CC-BY-NC-4.0
+    attribution: "MLAAD v5, Mueller et al., arXiv 2401.09512 (Fish-S2-Pro)"
+    enabled: true
+    size_gb: 0.4
+    url: https://huggingface.co/datasets/mueller91/MLAAD
+    fetch: manual
+    note: MLAAD 한국어 Fish-S2-Pro 합성분 1,000개.
+
+  - name: mlaad-ko-higgs-audio-v2
+    tier: B
+    role: FS
+    license: CC-BY-NC-4.0
+    attribution: "MLAAD v5, Mueller et al., arXiv 2401.09512 (Higgs-Audio-V2)"
+    enabled: true
+    size_gb: 0.4
+    url: https://huggingface.co/datasets/mueller91/MLAAD
+    fetch: manual
+    note: MLAAD 한국어 Higgs-Audio-V2 합성분 1,000개.
+
+  - name: mlaad-ko-moss-tts-1-7b
+    tier: B
+    role: FS
+    license: CC-BY-NC-4.0
+    attribution: "MLAAD v5, Mueller et al., arXiv 2401.09512 (MOSS-TTS-1.7B)"
+    enabled: true
+    size_gb: 0.4
+    url: https://huggingface.co/datasets/mueller91/MLAAD
+    fetch: manual
+    note: MLAAD 한국어 MOSS-TTS-1.7B 합성분 1,000개.
+
+  - name: mlaad-ko-moss-tts-8b
+    tier: B
+    role: FS
+    license: CC-BY-NC-4.0
+    attribution: "MLAAD v5, Mueller et al., arXiv 2401.09512 (MOSS-TTS-8B)"
+    enabled: true
+    size_gb: 0.4
+    url: https://huggingface.co/datasets/mueller91/MLAAD
+    fetch: manual
+    note: MLAAD 한국어 MOSS-TTS-8B 합성분 1,000개.
+
+  - name: mlaad-ko-omnivoice
+    tier: B
+    role: FS
+    license: CC-BY-NC-4.0
+    attribution: "MLAAD v5, Mueller et al., arXiv 2401.09512 (OmniVoice)"
+    enabled: true
+    size_gb: 0.4
+    url: https://huggingface.co/datasets/mueller91/MLAAD
+    fetch: manual
+    note: MLAAD 한국어 OmniVoice 합성분 1,000개.
+
+  - name: mlaad-ko-qwen3-tts-12hz-0-6b-base
+    tier: B
+    role: FS
+    license: CC-BY-NC-4.0
+    attribution: "MLAAD v5, Mueller et al., arXiv 2401.09512 (Qwen3-TTS-12Hz-0.6B-Base)"
+    enabled: true
+    size_gb: 0.4
+    url: https://huggingface.co/datasets/mueller91/MLAAD
+    fetch: manual
+    note: MLAAD 한국어 Qwen3-TTS-12Hz-0.6B-Base 합성분 1,000개.
+
+  - name: mlaad-ko-qwen3-tts-12hz-1-7b-base
+    tier: B
+    role: FS
+    license: CC-BY-NC-4.0
+    attribution: "MLAAD v5, Mueller et al., arXiv 2401.09512 (Qwen3-TTS-12Hz-1.7B-Base)"
+    enabled: true
+    size_gb: 0.4
+    url: https://huggingface.co/datasets/mueller91/MLAAD
+    fetch: manual
+    note: MLAAD 한국어 Qwen3-TTS-12Hz-1.7B-Base 합성분 1,000개.
+
+  - name: mlaad-ko-voxcpm2
+    tier: B
+    role: FS
+    license: CC-BY-NC-4.0
+    attribution: "MLAAD v5, Mueller et al., arXiv 2401.09512 (VoxCPM2)"
+    enabled: true
+    size_gb: 0.4
+    url: https://huggingface.co/datasets/mueller91/MLAAD
+    fetch: manual
+    note: MLAAD 한국어 VoxCPM2 합성분 1,000개.
+
+  - name: mlaad-ko-minimax-speech-02-turbo
+    tier: B
+    role: FS
+    license: CC-BY-NC-4.0
+    attribution: "MLAAD v5, Mueller et al., arXiv 2401.09512 (minimax_speech-02-turbo)"
+    enabled: true
+    size_gb: 0.4
+    url: https://huggingface.co/datasets/mueller91/MLAAD
+    fetch: manual
+    note: MLAAD 한국어 minimax_speech-02-turbo 합성분 1,000개.
+
+  - name: mlaad-ko-bark
+    tier: B
+    role: FS
+    license: CC-BY-NC-4.0
+    attribution: "MLAAD v5, Mueller et al., arXiv 2401.09512 (tts_models_multilingual_multi-dataset_bark)"
+    enabled: true
+    size_gb: 0.4
+    url: https://huggingface.co/datasets/mueller91/MLAAD
+    fetch: manual
+    note: MLAAD 한국어 tts_models_multilingual_multi-dataset_bark 합성분 1,000개.
+
+  - name: mlaad-ko-xtts-v2
+    tier: B
+    role: FS
+    license: CC-BY-NC-4.0
+    attribution: "MLAAD v5, Mueller et al., arXiv 2401.09512 (tts_models_multilingual_multi-dataset_xtts_v2)"
+    enabled: true
+    size_gb: 0.4
+    url: https://huggingface.co/datasets/mueller91/MLAAD
+    fetch: manual
+    note: MLAAD 한국어 tts_models_multilingual_multi-dataset_xtts_v2 합성분 1,000개.
 
   - name: mlaad
     tier: C

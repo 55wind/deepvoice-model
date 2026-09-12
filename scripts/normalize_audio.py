@@ -175,12 +175,17 @@ def normalize_dataset(entry: dict, workers: int, limit: int | None) -> int:
 
 
 def aggregate() -> None:
-    parts = sorted(p for p in INTERIM.glob("*.csv") if p.name != "pool_manifest.csv")
+    # **`pool_` 로 시작하는 것은 전부 뺀다.** 합본 자신뿐 아니라 백업들
+    # (pool_manifest_v2_before_sonics_split.csv 등)도 풀 전체의 복사본이라,
+    # 안 걸러내면 합칠 때마다 전체가 한 벌씩 더 들어간다.
+    # 2026-09-11 에 이것 때문에 99,073 행이 1,053,788 행이 됐다(10.6배).
+    parts = sorted(p for p in INTERIM.glob("*.csv")
+                   if not p.name.startswith("pool_"))
     if not parts:
         print("합칠 매니페스트가 없다")
         return
     out = INTERIM / "pool_manifest.csv"
-    total, by_role = 0, {}
+    total, by_role, seen = 0, {}, set()
     with out.open("w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
         w.writeheader()
@@ -189,6 +194,9 @@ def aggregate() -> None:
                 for row in csv.DictReader(g):
                     if set(row) - set(FIELDS):
                         continue
+                    if row["path"] in seen:      # 두 번째 방어선
+                        continue
+                    seen.add(row["path"])
                     w.writerow(row)
                     total += 1
                     r = row["role"]

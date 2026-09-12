@@ -43,6 +43,11 @@ _EXTERNAL = ROOT / "data" / "external"
 INTERIM = (_EXTERNAL / "interim") if _EXTERNAL.exists() else (ROOT / "data" / "interim")
 GENERATED = (_EXTERNAL / "generated") if _EXTERNAL.exists() else (ROOT / "data" / "generated")
 POOL = INTERIM / "pool_manifest.csv"
+# --pool 로 pool_train.csv / pool_val.csv 를 직접 지정한다.
+# 인자(--fake-datasets)로 거르는 방식은 한 번 잘못 주면 누수가 나고 조용히
+# 넘어간다. make_holdout_split.py 의 강제 검사를 통과한 파일을 그대로 읽는
+# 쪽이 구조적으로 안전하다. 26번 실패의 원인이 누수였다.
+POOL_OVERRIDE = None
 
 SR = 16_000
 MIN_SEC, MAX_SEC = 4.0, 60.0
@@ -128,9 +133,11 @@ def load_pool(split_frac: dict[str, float], seed: int,
               fake_datasets: set[str] | None = None,
               real_datasets: set[str] | None = None) -> dict[str, list[dict]]:
     """role 별 파일 목록. 파일 단위로 split 을 갈라 누수를 막는다."""
-    if not POOL.is_file():
-        sys.exit(f"{POOL} 가 없다. 먼저 `python scripts/normalize_audio.py --all`")
-    rows = list(csv.DictReader(POOL.open(encoding="utf-8")))
+    src = POOL_OVERRIDE or POOL
+    if not src.is_file():
+        sys.exit(f"{src} 가 없다. 먼저 `python scripts/normalize_audio.py --all`")
+    rows = list(csv.DictReader(src.open(encoding="utf-8")))
+    print(f"풀 원본: {src.name}  {len(rows):,}행")
     by_role: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
         # 생성기 홀드아웃: 가짜(FS/FM)를 특정 생성기로만 제한한다.
@@ -416,6 +423,9 @@ compose.fake_datasets = None   # main() 에서 채운다
 
 def main() -> int:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--pool", default=None,
+                    help="pool_train.csv / pool_val.csv 를 직접 지정한다. "
+                         "홀드아웃이 파일로 강제된다")
     ap.add_argument("--n", type=int, default=1000)
     ap.add_argument("--split", default="train")
     ap.add_argument("--seed", type=int, default=42)
@@ -436,6 +446,9 @@ def main() -> int:
                          "명시돼 있는데 우리 검증셋에는 0개였다. "
                          "라벨은 바뀌지 않는다 — 채널 열화는 후처리다")
     args = ap.parse_args()
+    global POOL_OVERRIDE
+    if args.pool:
+        POOL_OVERRIDE = Path(args.pool)
     compose.fake_datasets = (
         {s.strip() for s in args.fake_datasets.split(",") if s.strip()}
         if args.fake_datasets else None)

@@ -46,20 +46,78 @@ POOL = INTERIM / "pool_manifest.csv"
 # 우리도 단정할 근거가 없다. 학계 관례(CodecFake)는 FAKE 로 본다.
 AMBIGUOUS_PREFIX = ("gen-vocos-", "gen-encodec", "gen-griffinlim-", "proc-resynth-")
 
+# --korean-only: 음성 축을 한국어로만 구성한다 (2026-09-12 사용자 결정).
+#
+# 왜 선택지가 생겼는가
+#   우리 풀은 **한국어 = 진짜 100%, 가짜 = 영어 100%** 였다. 모델이 "합성 흔적"
+#   대신 "언어" 를 배운다. MLAAD 한국어 12,000개와 KtelSpeech 16,254개를 넣어
+#   한국어 안에서 진짜/가짜 균형은 맞췄지만, 영어 가짜 56,684개가 남아 있으면
+#   전체로는 여전히 "영어면 가짜" 쪽으로 기운다.
+#
+#   두 해법이 있다.
+#     (가) 언어별 2x2 균형        데이터가 많고 언어 불변성이 생긴다
+#     (나) 한국어만               교란이 원천적으로 없다. 데이터는 절반
+#
+#   대회는 평가셋 언어를 **명시하지 않았다**(대회안내·평가·규칙·데이터 탭 전수 확인).
+#   다만 주관이 국립과학수사연구원이고 주제가 보이스피싱, 참가 자격이 대한민국
+#   국민이라 한국어일 정황이 강하다. 사용자가 (나)를 선택했다.
+#
+# 음악 축은 언어와 무관하므로 영향이 없다.
+KOREAN_SPEECH = {"aihub-counsel-voice", "zeroth-korean"}
+
+
+def is_korean_speech(dataset: str) -> bool:
+    return dataset in KOREAN_SPEECH or dataset.startswith("mlaad-ko-")
+
 # 가짜 생성기 배분. **한쪽에만** 넣는다.
 FAKE_TRAIN = {
     "asv2021df-train", "asv15-train", "asv-train5",
     "asvspoof-fake", "asvspoof-fake-seen", "asvspoof-fake-validation",
     "sonics-suno",            # Suno 계열 노래
     "gen-acestep-music", "gen-acestep-vocal",
+    # MLAAD 한국어 TTS 8종을 학습으로. 나머지 4종은 검증 전용이다.
+    # 계열은 같은 쪽으로 묶는다 — MOSS 1.7B/8B, Qwen3 0.6B/1.7B 를 갈라 놓으면
+    # "같은 아키텍처를 검증에서 처음 본다" 가 거짓이 된다.
+    "mlaad-ko-chatterbox-multilingual", "mlaad-ko-omnivoice",
+    "mlaad-ko-moss-tts-1-7b", "mlaad-ko-moss-tts-8b",
+    "mlaad-ko-qwen3-tts-12hz-0-6b-base", "mlaad-ko-qwen3-tts-12hz-1-7b-base",
+    "mlaad-ko-bark", "mlaad-ko-xtts-v2",
+    # FakeMusicCaps 텍스트→음악 3종을 학습으로. 나머지 2종은 검증 전용이다.
+    # 다섯이 전부 MusicCaps 캡션 기반이라 **같은 파일명(YouTube ID)이 다섯에
+    # 전부 있다.** 생성기로 가르면 같은 캡션이 양쪽에 걸리므로, 아래에서
+    # 파일명 해시로 한 번 더 가른다(FMC_ID_SPLIT).
+    "fmc-audioldm2", "fmc-musicgen", "fmc-musicldm",
 }
 FAKE_VAL = {
     "asv2021df-val", "asv4-hold", "asv-holdA06",
     "asvspoof-fake-unseen", "asvspoof-fake-test",
     "sonics-udio",            # Udio 계열 — 학습에 없다
-    # FakeMusicCaps 도착 후 여기에 텍스트→음악 생성기 2~3종을 넣는다.
-    # 지금 FM 은 gen-acestep-music 하나뿐이라 **음악 축 홀드아웃이 불가능**하다.
+    # MLAAD 한국어 TTS 4종을 검증 전용으로. **음성 축에 처음으로 진짜
+    # 생성기 홀드아웃이 생긴다.** 지금까지 검증에 "학습에서 안 본 생성기" 는
+    # 0개였다(HANDOFF 5.1). 넷 다 학습 8종과 계열이 겹치지 않는다.
+    "mlaad-ko-fish-s2-pro", "mlaad-ko-higgs-audio-v2",
+    "mlaad-ko-voxcpm2", "mlaad-ko-minimax-speech-02-turbo",
+    # 텍스트→음악 2종을 검증 전용으로. 이 둘로 처음으로 음악 축을
+    # **정직하게** 잴 수 있다. mustango 는 Tango 계열, stable_audio_open 은
+    # 확산 기반이라 학습 3종(AudioLDM2·MusicGen·MusicLDM)과 구조가 다르다.
+    "fmc-mustango", "fmc-stableaudio",
 }
+
+# FakeMusicCaps 는 같은 MusicCaps 캡션을 다섯 생성기가 공유한다. 생성기로만
+# 가르면 같은 캡션이 학습·검증 양쪽에 걸려 5.1 절과 같은 누수가 된다.
+# 파일명(YouTube ID)을 해시해 **ID 단위로도** 가른다.
+FMC_PREFIX = "fmc-"
+FMC_VAL_FRAC = 0.30
+
+# MLAAD 도 같은 이유로 ID 단위 격리를 건다. 검증 생성기가 4/12 이므로
+# ID 쪽도 비슷한 비율로 잡아 버려지는 양을 줄인다.
+MLAAD_VAL_FRAC = 0.33
+
+# 데이터셋 이름이 아니라 **파일명**에 생성기가 들어 있는 것들. 이름으로는
+# 양쪽에 걸쳐 보이지만 실제 생성기는 겹치지 않으므로 검사에서 제외한다.
+#   sonics-fv/fake_03302_udio_0.flac  ->  udio (검증)
+#   sonics-fv/fake_00871_suno_0.flac  ->  suno (학습)
+SPLIT_BY_FILENAME = {"sonics-fv", "sonics-fv-tr", "sonics-fv-va", "sonics-fv-bal"}
 
 # 진짜는 생성기 개념이 없다. 데이터셋 단위로 가르되, 큰 것은 경로 해시로 쪼갠다.
 REAL_TRAIN = {"asvspoof-real", "asvspoof-real-validation", "musan-rs",
@@ -74,10 +132,44 @@ def side_by_hash(path: str) -> str:
     return "val" if h < HASH_VAL_FRAC else "train"
 
 
-def assign(row) -> str:
+def assign(row, korean_only: bool = False) -> str:
     d = row["dataset"]
     if any(d.startswith(p) for p in AMBIGUOUS_PREFIX):
         return "excluded"
+    # 음성(RS/FS)만 언어로 거른다. 음악·노래는 언어와 무관하다.
+    if korean_only and row["role"] in ("RS", "FS") and not is_korean_speech(d):
+        return "excluded"
+    if d.startswith("sonics-fv"):
+        # 풀에는 sonics-fv / -tr / -va / -bal 로 들어 있고 생성기 구분이
+        # **파일명**에 있다 (fake_03302_udio_0.flac). 이름으로 가른다.
+        #   suno -> 학습,  udio -> 검증.  SONICS 논문의 두 생성 서비스다.
+        n = row["path"].rsplit("/", 1)[-1]
+        if "udio" in n:
+            return "val"
+        if "suno" in n:
+            return "train"
+        return "excluded"
+    if d.startswith("mlaad-ko-"):
+        # 12종이 같은 M-AILABS 원본 문장을 일부 공유한다 — 고유 파일명 11,007개
+        # 중 932개가 두 모델 이상에 나온다. 생성기로만 가르면 그 932개가 학습·
+        # 검증 양쪽에 걸린다. FakeMusicCaps 와 같은 이중 격리를 건다.
+        stem = row["path"].rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        h = int(hashlib.sha1(stem.encode("utf-8")).hexdigest()[:8], 16) / 0xFFFFFFFF
+        id_side = "val" if h < MLAAD_VAL_FRAC else "train"
+        gen_side = "train" if d in FAKE_TRAIN else ("val" if d in FAKE_VAL else None)
+        if gen_side is None:
+            return "unassigned"
+        return gen_side if id_side == gen_side else "excluded"
+    if d.startswith(FMC_PREFIX):
+        # 캡션(=파일명) 단위로 먼저 가른다. 그 다음 생성기 배분과 **둘 다**
+        # 맞는 것만 남긴다 — 한쪽만 맞으면 버린다. 누수가 구조적으로 불가능해진다.
+        stem = row["path"].rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        h = int(hashlib.sha1(stem.encode("utf-8")).hexdigest()[:8], 16) / 0xFFFFFFFF
+        id_side = "val" if h < FMC_VAL_FRAC else "train"
+        gen_side = "train" if d in FAKE_TRAIN else ("val" if d in FAKE_VAL else None)
+        if gen_side is None:
+            return "unassigned"
+        return gen_side if id_side == gen_side else "excluded"
     if d in FAKE_TRAIN or d in REAL_TRAIN:
         return "train"
     if d in FAKE_VAL or d in REAL_VAL:
@@ -90,13 +182,15 @@ def assign(row) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--write", action="store_true")
+    ap.add_argument("--korean-only", action="store_true",
+                    help="음성 축을 한국어로만 구성한다. 음악은 영향 없다")
     a = ap.parse_args()
 
     if not POOL.is_file():
         sys.exit(f"{POOL} 가 없다")
     rows = list(csv.DictReader(POOL.open(encoding="utf-8")))
     for r in rows:
-        r["_side"] = assign(r)
+        r["_side"] = assign(r, a.korean_only)
 
     by = Counter(r["_side"] for r in rows)
     print(f"풀 {len(rows):,}행 → " + "  ".join(f"{k} {v:,}" for k, v in by.most_common()))
@@ -113,7 +207,7 @@ def main() -> int:
     fails = []
     tr_ds = {r["dataset"] for r in rows if r["_side"] == "train"}
     va_ds = {r["dataset"] for r in rows if r["_side"] == "val"}
-    both = (tr_ds & va_ds) - REAL_SPLIT_BY_HASH
+    both = (tr_ds & va_ds) - REAL_SPLIT_BY_HASH - SPLIT_BY_FILENAME
     if both:
         fails.append(f"데이터셋이 양쪽에 있다: {sorted(both)}")
     tr_p = {r["path"] for r in rows if r["_side"] == "train"}
@@ -123,8 +217,8 @@ def main() -> int:
     FAKE_ROLES = {"FS", "FM", "FV"}
     tr_gen = {r["dataset"] for r in rows if r["_side"] == "train" and r["role"] in FAKE_ROLES}
     va_gen = {r["dataset"] for r in rows if r["_side"] == "val" and r["role"] in FAKE_ROLES}
-    if tr_gen & va_gen:
-        fails.append(f"가짜 생성기가 양쪽에 있다: {sorted(tr_gen & va_gen)}")
+    if tr_gen & va_gen - SPLIT_BY_FILENAME:
+        fails.append(f"가짜 생성기가 양쪽에 있다: {sorted(tr_gen & va_gen - SPLIT_BY_FILENAME)}")
 
     print(f"\n학습 가짜 생성기 {len(tr_gen)}종: {sorted(tr_gen)}")
     print(f"검증 가짜 생성기 {len(va_gen)}종: {sorted(va_gen)}")
