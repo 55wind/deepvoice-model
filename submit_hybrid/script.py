@@ -207,7 +207,11 @@ MUSIC_GATE = False         # **MUSIC 열**에 존재 게이트를 건다 (R안, 
                            # 나온다. 평가셋이 어떻게 생겼든 성립한다 — P안·Q안이
                            # 로컬에 맞췄다가 뒤집힌 것과 성격이 다르다.
 SEG_HOP_DIV = 1            # 구간 겹침. 1=겹치지 않음, 2=50% 겹침
-MAX_VOICE_WIN = 6          # 음성 헤드가 보는 창 수 상한(4.04초 x 6 = 24초)
+MAX_VOICE_WIN = 0          # 음성 헤드가 보는 창 수 상한. 0 = 전부
+#   학습 파일은 99.6% 가 창 6개 이하라 캐시는 6 으로 잘랐다. 하지만 평가셋은
+#   60초까지 있다. 24초로 자르면 뒤쪽 증거를 버리는 것이고, 창이 많을수록
+#   같은 양(임베딩 평균)을 더 매끄럽게 추정하는 것이므로 자를 이유가 없다.
+#   비용도 기존 predict_fake 경로와 같다(그쪽도 전체 창을 돈다).
                            # 2026-09-02: 평가셋 가짜의 상당수가 **부분 합성**으로
                            # 보인다. 22.7초 중 1~3초만 가짜면 제로샷 EER 이
                            # 0.0100 → 0.4000 으로 무너진다(40배). 겹쳐 훑으면
@@ -1135,7 +1139,9 @@ class VoicePoolHead:
             a = np.asarray(audio, dtype=np.float32)
             if float(np.sqrt(np.mean(np.square(a, dtype=np.float64)))) < SILENCE_RMS:
                 return 0.0
-            starts = get_segment_starts(a.size)[:MAX_VOICE_WIN]
+            starts = get_segment_starts(a.size)
+            if MAX_VOICE_WIN:
+                starts = starts[:MAX_VOICE_WIN]
             segs = np.stack([extract_segment(a, s0) for s0 in starts])
             fdf, fad = [], []
             for k in range(0, len(segs), SCORE_BATCH):

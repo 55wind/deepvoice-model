@@ -750,3 +750,113 @@ docs/{mert,sonics,antidf}_val4.json   캐시된 점수 (val4 1,200개)
 `submit_BB_musicens.zip`(음악=MERT+df_tuned), `probeB2.zip`(진단 2종),
 `submit_Z_gatemert.zip`(파일=규칙 게이트), `submit_DD_musicduo.zip`(검증 미완).
 **단, 이들은 전부 "한 군데만 바꾼" 것이라 사용자 지시상 그대로 내면 안 된다.**
+
+---
+
+## 13. 2026-09-13 — 음성 축을 처음으로 학습시켰다
+
+### 13.1 여태 음성 축은 학습한 적이 없었다
+
+26번 제출 내내 음성 축은 **제로샷**이었다(DF-Arena + AntiDeepfake).
+한국어 가짜(MLAAD ko 12종) 대 한국어 진짜(AI Hub 상담음성)로 처음 측정했다.
+검증 5,365개 (안 본 TTS 4종: fish-s2-pro · higgs-audio-v2 · voxcpm2 ·
+minimax-speech-02-turbo).
+
+| 제로샷 | 검증 EER |
+|---|---|
+| DF-Arena 단독 (`df_mean`) | **0.1081** |
+| AntiDeepfake 단독 | 0.3283 |
+| `head_tuned` (옛 깨진 데이터로 학습) | 0.1415 |
+| 둘 평균 — **FF안이 실제로 쓰는 형태** | 0.1264 |
+
+**FF안의 음성 축 구성이 손해다.** `ANTIDF_ENS_W = 0.5` 로 반반 섞는데,
+AntiDeepfake 는 한국어에서 0.3283 이라 섞으면 단독(0.1081)보다 나빠진다.
+근거였던 제3자 DeepVoice 벤치마크(HANDOFF 4.3)에 **한국어가 없었다.**
+
+출처별 중앙 P(가짜):
+
+| 출처 | 라벨 | n | 중앙 df | 중앙 antidf |
+|---|---|---|---|---|
+| mlaad-ko-higgs-audio-v2 | 가짜 | 315 | 0.9906 | 0.3349 |
+| mlaad-ko-minimax-speech-02-turbo | 가짜 | 339 | 0.9836 | 0.5903 |
+| mlaad-ko-fish-s2-pro | 가짜 | 342 | 0.8472 | 0.0169 |
+| **mlaad-ko-voxcpm2** | 가짜 | 326 | **0.3934** | 0.0071 |
+| aihub-counsel-voice | 진짜 | 4,043 | 0.0567 | 0.0047 |
+
+가장 약한 곳은 voxcpm2 다 — 절반 이상을 놓친다.
+
+### 13.2 같은 형태의 희석이 음악 축에도 있다
+
+GG안이 쓰는 `MUSIC_SOURCE="stem_duo"` 는 `0.5·MERT(stem) + 0.5·SONICS(stem)` 다.
+리더보드 실측으로 SONICS 는 0.4171, MERT(옛 헤드)는 0.4057 이었다. 새 MERT 헤드
+(검증 0.0756)를 0.4171 짜리와 반반 섞으면 음성 축과 똑같이 깎인다.
+HH안에서 `MUSIC_SOURCE="mert_stem"` 으로 바꾼다.
+
+### 13.3 CtrSVDD — 코퍼스 지름길이 없는 가창 데이터
+
+풀의 FV/RV 는 `sonics-fv`(가짜) 대 `fma-rv`/`musan-rv`(진짜)였다. **출처가 달라서
+"어느 코퍼스인가" 를 배운다.** 26번 실패의 핵심 원인과 같은 모양이다.
+
+CtrSVDD 는 **같은 가수·같은 코퍼스** 안에서 bonafide / deepfake 가 갈린다.
+게다가 홀드아웃이 이미 설계돼 있다.
+
+| 우리 쪽 | CtrSVDD 쪽 | 공격 | 개수 |
+|---|---|---|---|
+| 학습 | `train_set` | A01~A08 | 3,000 가짜 / 2,996 진짜 |
+| 검증 | `test_set` | A09~A14 | 3,000 가짜 / 2,982 진짜 |
+
+공격이 하나도 겹치지 않는다(SVDD Challenge 2024 설계). 일본어·중국어 가창이라
+말소리 쪽 한국어 전용 규칙과는 별개로 **노래 축에만** 쓴다 — 한국어 가창
+딥페이크 데이터셋은 공개된 것이 없다.
+
+풀 161,791행. `make_holdout_split.py --korean-only --write` → 학습 46,784 /
+검증 20,261, **검사 통과**.
+
+| 역할 | 학습 | 검증 |
+|---|---|---|
+| FS | 5,367 | 1,322 |
+| FM | 13,072 | 3,228 |
+| FV | 5,772 | 5,517 |
+| RS | 12,211 | 4,043 |
+| RM | 7,140 | 2,593 |
+| RV | 3,222 | 3,558 |
+
+### 13.4 ND 라이선스 재판정
+
+`docs/data_strategy.md` §4 는 BY-NC-ND 를 "명백히 부적합" 으로 판정했고
+`configs/datasets.yaml` 의 `ctrsvdd` 는 `enabled: false` 였다. 근거는
+"리샘플·믹스·세그먼트가 전부 파생물" 이었다. **데이터 재구축으로 전제가 바뀌었다**
+— 이제 직접 섞지 않으므로 2차 평가에는 원본 flac 을 그대로 넘길 수 있다.
+BY-NC-ND 는 변형물 배포만 금지하고 원본 재배포는 허용한다. NC 자체는 주최측
+2026-08-29 서면 답변으로 허용됐다. 근거와 남는 위험은 `docs/sources.md` 의
+"ND 재판정" 절에 적었다.
+
+### 13.5 새로 만든 것
+
+| 파일 | 하는 일 |
+|---|---|
+| `scripts/cache_voice_pool.py` | 한 패스로 제로샷 점수(df·antidf·tuned) + 학습용 임베딩(1280+1024)을 같이 뽑는다. `--song` 으로 CtrSVDD 가창 |
+| `scripts/train_voice_pool.py` | 음성 헤드 학습. 말소리·가창을 한 헤드로 묶고 측정은 묶음별로 따로 찍는다. **제로샷을 못 이기면 올리지 않는다** |
+| `scripts/extract_ctrsvdd.py` | CtrSVDD 에서 공격별·화자별로 고르게 뽑는다 |
+| `scripts/check_voice_stem.py` | 헤드가 demucs 보컬 스템을 거쳐도 유지되는지. 음악에서 같은 불일치를 놓쳐 한 번 무너졌다 |
+| `scripts/decide_file_axis.py` | 파일 축(가중치 0.5) 결합식을 캐시된 점수로 고른다. GPU 불필요 |
+
+`submit_hybrid/script.py` 에 `VoicePoolHead` 클래스와 `VOICE_SOURCE="pool_head"`
+분기를 넣었다. 임베딩은 이미 지나간 순방향에서 나오므로 **추가 1B 통과가 없다.**
+
+### 13.6 고친 버그
+
+`df_shared_feature` 가 fp16 에서 터진다. `backbone.attn_scores` / `fc0` 가 fp32 로
+남는데 `ssl_model` 만 `.half()` 하기 때문이다(`Half != float`). `ScoreBank` 의
+fp16 경로가 이 버그를 쓰고 있었지만 제출 설정이 그 경로를 안 타서 드러나지
+않았다. `out.hidden_states` 를 `.float()` 로 캐스팅해서 고쳤다.
+
+### 13.7 HH안 — 세 축이 동시에 바뀐다
+
+| 축 | FF·GG안 | HH안 |
+|---|---|---|
+| 음악 0.3 | GG: `music_pool.pt` 를 SONICS 와 반반 | `mert_stem` — 새 헤드 단독 |
+| 음성 0.2 | `0.5·DF + 0.5·AntiDeepfake` 고정 | `pool_head` — 학습 헤드(두 임베딩을 헤드가 판단) |
+| 파일 0.5 | `max(df_tuned, noisy-OR)` | `decide_file_axis.py` 측정으로 결정 |
+
+한 번에 한 부품만 바꾸는 방식은 금지다(26번 중 1승의 원인). 세 축을 같이 바꾼다.
