@@ -85,7 +85,15 @@
 
 # --------------------------------------------------------------- 실험 설정
 VOICE_AGG = "mean"         # "max" | "mean"
-VOICE_SOURCE = "df_antidf_song"        # "df" | "tuned" | "antidf" | "df_antidf_ens"
+VOICE_SOURCE = "pool_head"  # "df"|"tuned"|"antidf"|"df_antidf_ens"|"df_antidf_song"
+                           # HH안(2026-09-13): 외부 한국어·가창 데이터로 학습한
+                           #   헤드. 안 본 한국어 TTS 4종 대 한국어 진짜 실측에서
+                           #     DF-Arena 단독      0.1081
+                           #     AntiDeepfake 단독  0.3283
+                           #     둘 평균(FF안 형태) 0.1264   <- 단독보다 나쁘다
+                           #   ANTIDF_ENS_W=0.5 의 근거였던 제3자 DeepVoice
+                           #   벤치마크에 한국어가 없었다. 고정 가중치를 빼고
+                           #   두 임베딩을 헤드가 보고 판단하게 한다.
                            # S안(2026-09-05) **졌다**: 0.7116 → 0.6889.
                            #   음성 EER 0.218 → 0.3442. 로컬은 0.1467 → 0.0622
                            #   개선이었는데 실제로는 그만큼 뒤집혔다. 제로샷 복귀.
@@ -100,7 +108,12 @@ VOICE_SOURCE = "df_antidf_song"        # "df" | "tuned" | "antidf" | "df_antidf_
                            #   가짜는 유지  asv4-hold 0.9889 → 0.9998
                            # 주의: gen-acestep-vocal 이 0.9841 → 0.2637 로
                            # 무너진다 — 학습셋의 acestep 음악을 진짜로 배운 탓이다.
-MUSIC_SOURCE = "stem_duo"      # "df"|"df_full"|"df_tuned"|"aimusic"|"mert"|"ours"|"const"
+MUSIC_SOURCE = "mert_stem"     # "df"|"df_full"|"df_tuned"|"aimusic"|"mert"|"ours"|"const"
+                           # HH안(2026-09-13): stem_duo 는 0.5*MERT + 0.5*SONICS 다.
+                           #   리더보드 실측으로 SONICS 는 0.4171 이다. 새 MERT
+                           #   헤드(외부 원본 데이터, 안 본 생성기 2종 검증 0.0756)를
+                           #   0.4171 짜리와 반반 섞으면 음성 축과 똑같이 깎인다.
+                           #   반주 스템에 새 헤드만 건다.
                            # Q안(2026-09-02) 에서 aimusic 을 시험했고 **졌다**
                            #   로컬 음악 0.3077 → 0.2045 인데 실제는 0.3996 → 0.4539
                            # FMA(아마추어 음악)를 0.80 으로 오인하는 성질이
@@ -170,7 +183,14 @@ MERT_ENS_W = 0.5           # MUSIC_SOURCE="mert_ens" 에서 MERT 쪽 가중치
 MUSIC_CONST = 0.5          # MUSIC_SOURCE="const" 일 때 모든 파일에 쓰는 값
 VOICE_CONST = None         # None 이 아니면 **출력 VOICE 열만** 이 값으로 덮는다
                            # (FILE 계산에는 원래 점수를 그대로 쓴다 — 아래 참고)
-FILE_SOURCE = "tuned_or"   # "rule" | "gate" | "voice" | "df_full" | "df_tuned"
+FILE_SOURCE = "noisy_or"   # "rule"|"gate"|"voice"|"df_full"|"df_tuned"|"tuned_or"
+                           # HH안(2026-09-13): df_tuned 를 뺀다. 단일 역할 파일
+                           #   10,765개(안 본 생성기 10종)에서 네 묶음 **전부**
+                           #   나빠졌다 (decide_file_axis.py).
+                           #     nor 단독        전체 0.0127  말 0.0037 노래 0.0417 광대역 0.0033
+                           #     max(tuned,nor)  전체 0.0162  말 0.0091 노래 0.0425 광대역 0.0060
+                           #   max() 는 점수를 올리기만 하므로 옛 헤드(깨진
+                           #   데이터로 학습, 단독 0.0990)의 오탐이 그대로 손해다.
                            # Z안(2026-09-10): gate 를 **MERT 음악 점수로** 다시 돌린다.
                            #   파일 EER 0.320 은 F안에서 gate 로 얻은 값인데, 그때
                            #   쓴 음악 점수는 DF-Arena 분리 스템(EER 0.419)이었다.
@@ -1503,6 +1523,17 @@ def main():
                                       voice_present, music_present)
         elif FILE_SOURCE == "df_full":
             file_fake = full_fake            # 모델이 파일 전체를 직접 판정
+        elif FILE_SOURCE == "noisy_or":
+            # 규정 결합식 **단독**. 자유 파라미터가 0개다.
+            #
+            # 왜 df_tuned 를 뺐는가 (2026-09-13 실측, decide_file_axis.py)
+            #   단일 역할 파일에서 presence 가 1 이라 noisy-OR = 음성 점수다.
+            #       nor 단독          0.0159
+            #       max(tuned, nor)   0.0191   <- 현재
+            #   max() 는 점수를 올리기만 하므로 옛 헤드(깨진 데이터로 학습)의
+            #   오탐이 그대로 손해로 들어온다.
+            file_fake = noisy_or_file_fake_score(voice_fake, music_fake,
+                                                 voice_present, music_present)
         elif FILE_SOURCE == "tuned_or":
             # 학습 헤드와 규정 결합식을 **둘 다** 쓴다.
             #   df_tuned  전체 1,200개에서 EER 0.2959 (실측)
