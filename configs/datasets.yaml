@@ -609,7 +609,60 @@ datasets:
     license: CC-BY-NC-ND-4.0
     enabled: false
     url: https://zenodo.org/records/12703261
-    note: ND 라 파생물 배포 자체가 금지. 리샘플·믹스가 전부 파생물이다.
+    note: |
+      통짜 항목은 쓰지 않는다. 아래 ctrsvdd-a01a08-* / ctrsvdd-a09a14-* 로 쪼갰다.
+      ND 재판정(2026-09-13): BY-NC-ND 는 **변형물** 배포만 금지하고 원본 그대로의
+      재배포는 허용한다. 옛 판정(data_strategy §4)은 우리가 리샘플·믹스한 결과를
+      넘길 것을 전제했는데, 재구축 후 파이프라인은 직접 섞지 않는다. 2차 평가에는
+      원본 flac 을 그대로 넘기고, 16kHz 캐시는 로컬에만 둔다. NC 자체는 주최측
+      2026-08-29 서면 답변으로 허용됐다(docs/license_inquiry.md).
+
+  # CtrSVDD 를 공격(A01~A08 / A09~A14) 기준으로 쪼갠 것. 주최측이 만들어 둔
+  # 생성기 홀드아웃이라 우리가 가를 필요가 없다. 가짜·진짜가 **같은 가수·같은
+  # 코퍼스** 안에서 갈려 sonics-fv 대 fma-rv 의 코퍼스 지름길이 없다.
+  - name: ctrsvdd-a01a08-fake
+    tier: C
+    role: FV
+    license: CC-BY-NC-ND-4.0
+    attribution: "CtrSVDD, SVDD Challenge 2024, Zang et al., arXiv 2406.02438"
+    enabled: true
+    size_gb: 0.7
+    url: https://zenodo.org/records/12703261
+    fetch: manual
+    note: 공격 A01~A08. 학습용.
+
+  - name: ctrsvdd-a01a08-real
+    tier: C
+    role: RV
+    license: CC-BY-NC-ND-4.0
+    attribution: "CtrSVDD, SVDD Challenge 2024, Zang et al., arXiv 2406.02438"
+    enabled: true
+    size_gb: 0.7
+    url: https://zenodo.org/records/12703261
+    fetch: manual
+    note: 진짜 가창. 학습용.
+
+  - name: ctrsvdd-a09a14-fake
+    tier: C
+    role: FV
+    license: CC-BY-NC-ND-4.0
+    attribution: "CtrSVDD, SVDD Challenge 2024, Zang et al., arXiv 2406.02438"
+    enabled: true
+    size_gb: 0.7
+    url: https://zenodo.org/records/12703261
+    fetch: manual
+    note: 공격 A09~A14. **학습에 한 번도 안 나오는 공격이다.** 검증용.
+
+  - name: ctrsvdd-a09a14-real
+    tier: C
+    role: RV
+    license: CC-BY-NC-ND-4.0
+    attribution: "CtrSVDD, SVDD Challenge 2024, Zang et al., arXiv 2406.02438"
+    enabled: true
+    size_gb: 0.7
+    url: https://zenodo.org/records/12703261
+    fetch: manual
+    note: 진짜 가창. 검증용.
 
   - name: fakemusiccaps-full
     tier: C

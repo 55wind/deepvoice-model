@@ -82,6 +82,7 @@ FAKE_TRAIN = {
     "mlaad-ko-moss-tts-1-7b", "mlaad-ko-moss-tts-8b",
     "mlaad-ko-qwen3-tts-12hz-0-6b-base", "mlaad-ko-qwen3-tts-12hz-1-7b-base",
     "mlaad-ko-bark", "mlaad-ko-xtts-v2",
+    "ctrsvdd-a01a08-fake",    # CtrSVDD 공격 A01~A08 (가창)
     # FakeMusicCaps 텍스트→음악 3종을 학습으로. 나머지 2종은 검증 전용이다.
     # 다섯이 전부 MusicCaps 캡션 기반이라 **같은 파일명(YouTube ID)이 다섯에
     # 전부 있다.** 생성기로 가르면 같은 캡션이 양쪽에 걸리므로, 아래에서
@@ -101,6 +102,9 @@ FAKE_VAL = {
     # **정직하게** 잴 수 있다. mustango 는 Tango 계열, stable_audio_open 은
     # 확산 기반이라 학습 3종(AudioLDM2·MusicGen·MusicLDM)과 구조가 다르다.
     "fmc-mustango", "fmc-stableaudio",
+    # CtrSVDD 공격 A09~A14. 학습(A01~A08)과 겹치는 공격이 하나도 없다 —
+    # 주최측(SVDD Challenge 2024)이 설계한 생성기 홀드아웃이다.
+    "ctrsvdd-a09a14-fake",
 }
 
 # FakeMusicCaps 는 같은 MusicCaps 캡션을 다섯 생성기가 공유한다. 생성기로만
@@ -121,8 +125,9 @@ SPLIT_BY_FILENAME = {"sonics-fv", "sonics-fv-tr", "sonics-fv-va", "sonics-fv-bal
 
 # 진짜는 생성기 개념이 없다. 데이터셋 단위로 가르되, 큰 것은 경로 해시로 쪼갠다.
 REAL_TRAIN = {"asvspoof-real", "asvspoof-real-validation", "musan-rs",
-              "musan-rm", "musan-rv"}
-REAL_VAL = {"asvspoof-real-test", "aihub-gugak-score-audio", "fma-rv"}
+              "musan-rm", "musan-rv", "ctrsvdd-a01a08-real"}
+REAL_VAL = {"asvspoof-real-test", "aihub-gugak-score-audio", "fma-rv",
+            "ctrsvdd-a09a14-real"}
 REAL_SPLIT_BY_HASH = {"aihub-counsel-voice", "fma-rm", "aihub-kpop-loop"}
 HASH_VAL_FRAC = 0.25
 

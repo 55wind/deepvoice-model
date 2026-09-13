@@ -207,6 +207,7 @@ MUSIC_GATE = False         # **MUSIC 열**에 존재 게이트를 건다 (R안, 
                            # 나온다. 평가셋이 어떻게 생겼든 성립한다 — P안·Q안이
                            # 로컬에 맞췄다가 뒤집힌 것과 성격이 다르다.
 SEG_HOP_DIV = 1            # 구간 겹침. 1=겹치지 않음, 2=50% 겹침
+MAX_VOICE_WIN = 6          # 음성 헤드가 보는 창 수 상한(4.04초 x 6 = 24초)
                            # 2026-09-02: 평가셋 가짜의 상당수가 **부분 합성**으로
                            # 보인다. 22.7초 중 1~3초만 가짜면 제로샷 EER 이
                            # 0.0100 → 0.4000 으로 무너진다(40배). 겹쳐 훑으면
@@ -256,6 +257,7 @@ MERT_HEAD_PATH = MODEL_DIR / "music_mert.pt"
 SONICS_DIR = MODEL_DIR / "sonics"          # SpecTTTra-alpha-120s 가중치
 SONICS_PKG = MODEL_DIR / "sonics_pkg"      # 벤더링한 sonics 패키지 (MIT)
 ANTIDF_DIR = MODEL_DIR / "antideepfake"    # AntiDeepfake (MMS-300M), HF 키로 변환됨
+VOICE_POOL_PATH = MODEL_DIR / "voice_pool.pt"   # 외부 한국어 데이터로 학습한 음성 헤드
 
 DEFAULT_TEST_DIR = Path("data") / "test"
 DEFAULT_SAMPLE_SUBMISSION = Path("data") / "sample_submission.csv"
@@ -1065,7 +1067,9 @@ def df_shared_feature(backbone, segs):
     단일 창만 받으므로 여기서는 ssl_model 을 직접 부른다.
     """
     out = backbone.ssl_model(segs)
-    y0, full = backbone.get_attenF1D(out.hidden_states)
+    # backbone.attn_scores/fc0 은 fp32 로 남는다(ssl_model 만 half 한다).
+    # 캐스팅하지 않으면 fp16 에서 Half != float 로 터진다 — 2026-09-13 실측.
+    y0, full = backbone.get_attenF1D(tuple(h.float() for h in out.hidden_states))
     y0 = backbone.sig(backbone.fc0(y0))
     y0 = y0.view(y0.shape[0], y0.shape[1], y0.shape[2], -1)
     return torch.sum(full * y0, dim=1)                      # (B,T,D)
@@ -1076,6 +1080,87 @@ def _conformer_prob(mod, feat, fake_index):
     x = mod["selu"](mod["first_bn"](feat.unsqueeze(1))).squeeze(1)
     out, _ = mod["conformer"](x)
     return torch.softmax(out.float(), dim=-1)[:, fake_index]
+
+
+class VoicePoolHead:
+    """음성 축 헤드 — **외부 한국어 데이터만**으로 학습한 것 (2026-09-13).
+
+    왜 (실측)
+      안 본 한국어 TTS 4종 대 한국어 진짜(AI Hub 상담음성)에서 제로샷을 쟀다.
+
+          DF-Arena 단독        EER 0.0867
+          AntiDeepfake 단독    EER 0.3133
+          둘 평균(FF안 형태)    EER 0.1267   <- 단독보다 **나쁘다**
+
+      FF안은 ANTIDF_ENS_W=0.5 로 반반 섞는다. 근거였던 제3자 DeepVoice 벤치마크에
+      한국어가 없었다. 고정 가중치로 섞는 대신, 두 임베딩을 **헤드가 보고** 어느
+      쪽을 믿을지 배우게 한다. 한쪽이 쓸모없으면 가중치가 0 으로 간다.
+
+    비용
+      임베딩은 이미 지나간 순방향에서 나온다. 추가 1B 통과가 없다.
+
+    형태
+      구조는 in -> 256 -> 2 로 X안과 같은 크기다. 키우면 생성기 지문을 외운다.
+      창 MAX_VOICE_WIN 개까지의 임베딩을 평균한 뒤 헤드를 **한 번** 통과한다.
+      scripts/cache_voice_pool.py 의 학습 입력과 같은 순서·같은 fp32 다.
+    """
+
+    def __init__(self, backbone, antidf, device, path=VOICE_POOL_PATH):
+        self.model = None
+        self.backbone = backbone
+        self.antidf = antidf
+        self.device = device
+        self.feat = "both"
+        try:
+            import torch.nn as nn
+            ck = torch.load(str(path), map_location="cpu", weights_only=False)
+            self.feat = ck.get("feat", "both")
+            mu = np.asarray(ck["mu"], dtype=np.float32)
+            self.mu = torch.from_numpy(mu).to(device)
+            self.sd = torch.from_numpy(np.asarray(ck["sd"], np.float32)).to(device)
+            hidden = int(ck["state"]["0.weight"].shape[0])
+            head = nn.Sequential(nn.Linear(mu.shape[-1], hidden), nn.ReLU(),
+                                 nn.Dropout(0.3), nn.Linear(hidden, 2))
+            head.load_state_dict(ck["state"])
+            self.model = head.to(device).eval()
+            log(f"음성 헤드 로드 (검증 EER {ck.get('eer'):.4f}, 특징 {self.feat})")
+        except Exception:
+            log("음성 헤드 로드 실패 → DF-Arena 제로샷으로 되돌린다")
+            log(traceback.format_exc())
+
+    def fake(self, audio):
+        if self.model is None:
+            return None
+        try:
+            a = np.asarray(audio, dtype=np.float32)
+            if float(np.sqrt(np.mean(np.square(a, dtype=np.float64)))) < SILENCE_RMS:
+                return 0.0
+            starts = get_segment_starts(a.size)[:MAX_VOICE_WIN]
+            segs = np.stack([extract_segment(a, s0) for s0 in starts])
+            fdf, fad = [], []
+            for k in range(0, len(segs), SCORE_BATCH):
+                x = torch.from_numpy(segs[k:k + SCORE_BATCH]).to(self.device)
+                with torch.inference_mode():
+                    if self.feat in ("df", "both"):
+                        fdf.append(df_shared_feature(self.backbone, x)
+                                   .float().mean(dim=1).cpu().numpy())
+                    if self.feat in ("ad", "both"):
+                        if self.antidf is None or self.antidf.model is None:
+                            return None
+                        fad.append(self.antidf.ssl(x).last_hidden_state
+                                   .mean(dim=1).float().cpu().numpy())
+            parts = []
+            if fdf:
+                parts.append(np.concatenate(fdf).mean(0))
+            if fad:
+                parts.append(np.concatenate(fad).mean(0))
+            z = torch.from_numpy(np.concatenate(parts)[None]).to(self.device)
+            with torch.inference_mode():
+                z = (z - self.mu) / self.sd
+                return float(torch.softmax(self.model(z.float()), dim=-1)[0, 1])
+        except Exception:
+            log("음성 헤드 판정 실패 → 제로샷")
+            return None
 
 
 class ScoreBank:
@@ -1175,9 +1260,10 @@ def main():
     ai_music = AiMusicModel(device) if MUSIC_SOURCE == "aimusic" else None
     sonics = (SonicsMusicModel(device)
               if MUSIC_SOURCE in ("sonics", "sonics_stem", "sonics_ens", "stem_duo")
-              or VOICE_SOURCE == "df_antidf_song" else None)
+              or VOICE_SOURCE in ("df_antidf_song", "pool_head") else None)
     antidf = (AntiDeepfakeModel(device)
-              if VOICE_SOURCE in ("antidf", "df_antidf_ens", "df_antidf_song")
+              if VOICE_SOURCE in ("antidf", "df_antidf_ens", "df_antidf_song",
+                                  "pool_head")
               else None)
     # MERT 음악 판별기. 로드 실패 시 music_fake() 가 None 을 돌려주고
     # 호출부가 제로샷으로 되돌아간다(예외로 슬롯을 날리지 않는다).
@@ -1204,6 +1290,8 @@ def main():
     voice_head = (TunedHead(df_model.backbone, device, fake_index,
                             VOICE_HEAD_PATH, "음성 헤드")
                   if VOICE_SOURCE == "tuned" else None)
+    voice_pool = (VoicePoolHead(df_model.backbone, antidf, device)
+                  if VOICE_SOURCE == "pool_head" else None)
     log("DF-Arena · HTDemucs 로드 완료")
 
     for index, path in enumerate(tqdm(audio_files, desc="Components")):
@@ -1244,6 +1332,17 @@ def main():
             av = antidf.fake(voice_audio, how=VOICE_AGG) if antidf else None
             voice_fake = (ANTIDF_ENS_W * av + (1.0 - ANTIDF_ENS_W) * dv
                           if av is not None else dv)
+            if sonics is not None:
+                vp0, mp0 = presence_scores[path.stem]
+                if vp0 > PRESENCE_TH and mp0 > PRESENCE_TH:   # 노래로 보이는 파일만
+                    sv = sonics.music_fake(load_audio(path))
+                    if sv is not None:
+                        voice_fake = max(voice_fake, VOICE_SONG_W * sv)
+        elif VOICE_SOURCE == "pool_head":
+            # 학습한 헤드 + 노래 탐지기. 고정 가중 평균(ANTIDF_ENS_W)을 걷어낸다.
+            vp = voice_pool.fake(voice_audio) if voice_pool is not None else None
+            voice_fake = vp if vp is not None else predict_fake(
+                df_model, fake_index, voice_audio, device, how=VOICE_AGG)
             if sonics is not None:
                 vp0, mp0 = presence_scores[path.stem]
                 if vp0 > PRESENCE_TH and mp0 > PRESENCE_TH:   # 노래로 보이는 파일만
