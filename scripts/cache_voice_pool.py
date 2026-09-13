@@ -95,6 +95,10 @@ def main() -> int:
                          "(홀드아웃 배정과 무관하게 임의 코퍼스를 뽑을 때)")
     ap.add_argument("--song", action="store_true",
                     help="말소리(FS/RS) 대신 CtrSVDD 가창(FV/RV)을 캐시한다")
+    ap.add_argument("--no-tuned", action="store_true",
+                    help="head_tuned.pt 를 올리지 않는다(약 0.7GB). tuned 점수 열은 NaN. "
+                         "GPU 메모리가 10GB 에 닿으면 Windows 가 시스템 RAM 으로 넘겨 "
+                         "10배 이상 느려진다(2026-09-13 실측)")
     ap.add_argument("--fp16", action="store_true", help="제출 경로는 fp32 다. 맞춰야 한다")
     a = ap.parse_args()
 
@@ -135,11 +139,11 @@ def main() -> int:
     # 얹는 것이라 사실상 공짜다. 파일 축이 max(df_tuned, noisy-OR) 인데
     # df_tuned 는 옛 깨진 데이터 산물이다. 새 헤드 옆에서 도움이 되는지
     # 판단할 점수가 없으면 가중치 0.5 축을 눈 감고 건드리는 셈이다.
-    tuned = S.TunedHead(df.backbone, dev, fake_index)
+    tuned = None if a.no_tuned else S.TunedHead(df.backbone, dev, fake_index)
     bb = df.backbone
     bm = {"first_bn": bb.first_bn, "selu": bb.selu, "conformer": bb.conformer}
     tm = None
-    if tuned.model is not None:
+    if tuned is not None and tuned.model is not None:
         t = tuned.model
         tm = {"first_bn": t.first_bn, "selu": t.selu, "conformer": t.conformer}
     print(f"모델 로드 {time.time()-t0:.0f}s  fake_index={fake_index}", flush=True)

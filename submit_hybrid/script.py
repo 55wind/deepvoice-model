@@ -181,6 +181,11 @@ SONICS_MAX_SEC = 60.0      # 평가셋 최대 길이. 모델 한도는 120초라
 SONICS_ENS_W = 0.5         # MUSIC_SOURCE="sonics_ens" 에서 SONICS 쪽 가중치
 MERT_ENS_W = 0.5           # MUSIC_SOURCE="mert_ens" 에서 MERT 쪽 가중치
 MUSIC_CONST = 0.5          # MUSIC_SOURCE="const" 일 때 모든 파일에 쓰는 값
+MUSIC_COL_CONST = None     # None 이 아니면 **출력 MUSIC 열만** 이 값으로 덮는다
+                           # MUSIC_CONST(=MUSIC_SOURCE "const")와 다르다. 저쪽은
+                           # music_fake 자체를 바꿔서 파일 축까지 오염된다.
+                           # 0.5 로 두면 음악 축 EER 이 정확히 0.5 가 되므로
+                           # ΔADS 에서 원래 음악 EER 이 10자리로 나온다.
 VOICE_CONST = None         # None 이 아니면 **출력 VOICE 열만** 이 값으로 덮는다
                            # (FILE 계산에는 원래 점수를 그대로 쓴다 — 아래 참고)
 FILE_SOURCE = "noisy_or"   # "rule"|"gate"|"voice"|"df_full"|"df_tuned"|"tuned_or"
@@ -1276,7 +1281,8 @@ def main():
     audio_files = order_audio_files(audio_files, submission_rows)
     log(f"오디오 {len(audio_files)}개, device={device}  "
         f"VOICE_AGG={VOICE_AGG}  MUSIC_SOURCE={MUSIC_SOURCE}  "
-        f"FILE_SOURCE={FILE_SOURCE}  FULL_AGG={FULL_AGG}  VOICE_CONST={VOICE_CONST}")
+        f"FILE_SOURCE={FILE_SOURCE}  FULL_AGG={FULL_AGG}  VOICE_CONST={VOICE_CONST}"
+        f"  MUSIC_COL_CONST={MUSIC_COL_CONST}")
 
     # 존재 판별 (+ 쓰는 경우 자체 음악 판별) 을 원본 오디오 한 번의 순회로 끝낸다.
     panns, voice_idx, music_idx = load_panns_model(device)
@@ -1568,8 +1574,9 @@ def main():
             voice_fake if VOICE_CONST is None else VOICE_CONST, 10)
         # FILE 계산에는 게이트 안 건 값을 이미 썼다(위에서 계산 완료).
         # 여기서 덮는 것은 **출력 MUSIC 열뿐**이라 다른 축이 오염되지 않는다.
+        _m_out = gate(music_fake, music_present) if MUSIC_GATE else music_fake
         row["MUSIC_FAKE_PROB"] = round(
-            gate(music_fake, music_present) if MUSIC_GATE else music_fake, 10)
+            _m_out if MUSIC_COL_CONST is None else MUSIC_COL_CONST, 10)
         vp_out, mp_out = voice_present, music_present
         if PRESENCE_PROBE == "music_const":
             mp_out = 0.5

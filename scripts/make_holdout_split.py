@@ -63,7 +63,14 @@ AMBIGUOUS_PREFIX = ("gen-vocos-", "gen-encodec", "gen-griffinlim-", "proc-resynt
 #   국민이라 한국어일 정황이 강하다. 사용자가 (나)를 선택했다.
 #
 # 음악 축은 언어와 무관하므로 영향이 없다.
-KOREAN_SPEECH = {"aihub-counsel-voice", "zeroth-korean"}
+# 한국어 음성으로 인정하는 데이터셋. --korean-only 가 이 목록 밖의 RS/FS 를 뺀다.
+#
+# aihub-korean-speech(KsponSpeech)·zeroth-korean 을 2026-09-13 에 넣었다. 이유는
+# 대역폭이다. 한국어 진짜가 상담음성(8,000Hz 전화채널) 하나뿐이면 가짜
+# (MLAAD 22,050Hz)와 대역으로 갈려서 모델이 합성 흔적 대신 대역을 외운다.
+# 이 둘은 16,000Hz 스튜디오라 16kHz 로 맞추면 MLAAD 와 **둘 다 전대역**이 되고
+# 대역으로는 라벨을 가를 수 없게 된다. 한국어 범위를 벗어나지 않는 해법이다.
+KOREAN_SPEECH = {"aihub-counsel-voice", "zeroth-korean", "aihub-korean-speech"}
 
 
 def is_korean_speech(dataset: str) -> bool:
@@ -128,7 +135,8 @@ REAL_TRAIN = {"asvspoof-real", "asvspoof-real-validation", "musan-rs",
               "musan-rm", "musan-rv", "ctrsvdd-a01a08-real"}
 REAL_VAL = {"asvspoof-real-test", "aihub-gugak-score-audio", "fma-rv",
             "ctrsvdd-a09a14-real"}
-REAL_SPLIT_BY_HASH = {"aihub-counsel-voice", "fma-rm", "aihub-kpop-loop"}
+REAL_SPLIT_BY_HASH = {"aihub-counsel-voice", "fma-rm", "aihub-kpop-loop",
+                      "zeroth-korean", "aihub-korean-speech"}
 HASH_VAL_FRAC = 0.25
 
 
