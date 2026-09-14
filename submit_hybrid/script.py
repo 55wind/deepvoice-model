@@ -232,6 +232,15 @@ MUSIC_GATE = False         # **MUSIC 열**에 존재 게이트를 건다 (R안, 
                            # 나온다. 평가셋이 어떻게 생겼든 성립한다 — P안·Q안이
                            # 로컬에 맞췄다가 뒤집힌 것과 성격이 다르다.
 SEG_HOP_DIV = 1            # 구간 겹침. 1=겹치지 않음, 2=50% 겹침
+VOICE_SEG_AGG = "presence_wmean"   # "embed_mean"(II·JJ안) | "presence_wmean"
+#   KK안(2026-09-14): 음성 점수를 **창마다** 내고 PANNs 음성 존재 확률로 가중평균한다.
+#   대회 정의상 혼합은 "음성과 음악이 동시에 **또는 순차적으로**" 이고, 토크 417333
+#   답변은 "일부 구간에만 있어도 PRESENT=1" 이다. 파일 전체 창의 임베딩을 평균하면
+#   음악 구간의 빈 보컬 스템이 섞여 가짜 신호가 희석된다.
+#   측정(scripts/check_seq_scoring.py, 한국어 말소리 + 음악 순차 파일 240개):
+#       embed_mean       음성 EER 0.3786   (말+연주 파일 0.4415)
+#       presence_wmean   음성 EER 0.2042   (말+연주 파일 0.0835)
+#   음악 축은 같은 시험에서 현재 방식(가운데 12초)이 단독 상한과 같아 그대로 둔다.
 MAX_VOICE_WIN = 0          # 음성 헤드가 보는 창 수 상한. 0 = 전부
 #   학습 파일은 99.6% 가 창 6개 이하라 캐시는 6 으로 잘랐다. 하지만 평가셋은
 #   60초까지 있다. 24초로 자르면 뒤쪽 증거를 버리는 것이고, 창이 많을수록
@@ -428,6 +437,19 @@ def load_panns_model(device):
             [index[l] for l in groups["music"]])
 
 
+def predict_presence_windows(model, voice_indices, music_indices, audio):
+    """predict_presence 와 같은 4.04초 창에서 (음성 최대, 음악 최대, 창별 음성 확률)."""
+    segments = []
+    for start in get_segment_starts(audio.size):
+        segment = extract_segment(audio, start)
+        segments.append(librosa.resample(segment, orig_sr=AUDIO_SAMPLE_RATE,
+                                         target_sr=PANNS_SAMPLE_RATE,
+                                         res_type="soxr_hq"))
+    predictions, _ = model.inference(np.stack(segments))
+    voice_w = predictions[:, voice_indices].max(axis=1).astype(np.float32)
+    return (float(voice_w.max()), float(predictions[:, music_indices].max()), voice_w)
+
+
 def predict_presence(model, voice_indices, music_indices, audio):
     segments = []
     for start in get_segment_starts(audio.size):
@@ -560,6 +582,7 @@ class MertMusicModel:
 
     def __init__(self, device):
         self.model = None
+        self.crop_sec = 0.0
         self.device = device
         try:
             import torch.nn as nn
@@ -575,6 +598,7 @@ class MertMusicModel:
                                  nn.Dropout(0.3), nn.Linear(256, 2))
             head.load_state_dict(ck["state"])
             self.model = head.to(device).eval()
+            self.crop_sec = float(ck.get("crop_sec") or 0.0)
             self.mu = torch.from_numpy(np.asarray(ck["mu"], dtype=np.float32)).to(device)
             self.sd = torch.from_numpy(np.asarray(ck["sd"], dtype=np.float32)).to(device)
             self.sr = int(self.fe.sampling_rate)
@@ -594,7 +618,16 @@ class MertMusicModel:
             if src_sr != self.sr:
                 import librosa
                 a = librosa.resample(a, orig_sr=src_sr, target_sr=self.sr)
-            a = np.asarray(a, dtype=np.float32)[: int(30.0 * self.sr)]
+            a = np.asarray(a, dtype=np.float32)
+            if self.crop_sec:
+                # 학습(scripts/cache_music_stems.py --crop-sec)과 같은 창을 쓴다.
+                # 앞부분은 인트로라 반주 성격이 약해서 **가운데**를 잘랐다.
+                n = int(self.crop_sec * self.sr)
+                if a.size > n:
+                    s0 = (a.size - n) // 2
+                    a = a[s0:s0 + n]
+            else:
+                a = a[: int(30.0 * self.sr)]
             inp = self.fe(a, sampling_rate=self.sr, return_tensors="pt")
             with torch.inference_mode():
                 o = self.ssl(inp["input_values"].to(self.device))
@@ -1157,6 +1190,34 @@ class VoicePoolHead:
             log("음성 헤드 로드 실패 → DF-Arena 제로샷으로 되돌린다")
             log(traceback.format_exc())
 
+    def fake_windows(self, audio):
+        """창(4.04초)마다 P(가짜). 임베딩을 평균하지 않고 창 단위로 헤드를 통과한다."""
+        if self.model is None:
+            return None
+        try:
+            a = np.asarray(audio, dtype=np.float32)
+            starts = get_segment_starts(a.size)
+            if float(np.sqrt(np.mean(np.square(a, dtype=np.float64)))) < SILENCE_RMS:
+                return np.zeros(len(starts), np.float32)
+            segs = np.stack([extract_segment(a, s0) for s0 in starts])
+            out = []
+            for k in range(0, len(segs), SCORE_BATCH):
+                x = torch.from_numpy(segs[k:k + SCORE_BATCH]).to(self.device)
+                with torch.inference_mode():
+                    parts = []
+                    if self.feat in ("df", "both"):
+                        parts.append(df_shared_feature(self.backbone, x).float().mean(dim=1))
+                    if self.feat in ("ad", "both"):
+                        if self.antidf is None or self.antidf.model is None:
+                            return None
+                        parts.append(self.antidf.ssl(x).last_hidden_state.mean(dim=1).float())
+                    z = (torch.cat(parts, dim=1) - self.mu) / self.sd
+                    out.append(torch.softmax(self.model(z.float()), dim=-1)[:, 1].cpu().numpy())
+            return np.concatenate(out).astype(np.float32)
+        except Exception:
+            log("음성 헤드 창별 판정 실패 → 전체 평균 방식")
+            return None
+
     def fake(self, audio):
         if self.model is None:
             return None
@@ -1302,10 +1363,12 @@ def main():
     mert_music = (MertMusicModel(device)
                   if MUSIC_SOURCE in ("mert", "mert_stem", "mert_ens",
                                       "sonics_ens", "stem_duo") else None)
-    presence_scores, our_music = {}, {}
+    presence_scores, our_music, voice_windows = {}, {}, {}
     for path in tqdm(audio_files, desc="Presence"):
         audio = load_audio(path)
-        presence_scores[path.stem] = predict_presence(panns, voice_idx, music_idx, audio)
+        _vp, _mp, _vw = predict_presence_windows(panns, voice_idx, music_idx, audio)
+        presence_scores[path.stem] = (_vp, _mp)
+        voice_windows[path.stem] = _vw
         if music_model is not None:
             our_music[path.stem] = music_model.music_fake(audio)
     del panns, music_model
@@ -1372,7 +1435,17 @@ def main():
                         voice_fake = max(voice_fake, VOICE_SONG_W * sv)
         elif VOICE_SOURCE == "pool_head":
             # 학습한 헤드 + 노래 탐지기. 고정 가중 평균(ANTIDF_ENS_W)을 걷어낸다.
-            vp = voice_pool.fake(voice_audio) if voice_pool is not None else None
+            vp = None
+            if voice_pool is not None and VOICE_SEG_AGG == "presence_wmean":
+                sw = voice_pool.fake_windows(voice_audio)
+                pw = voice_windows.get(path.stem)
+                if sw is not None and pw is not None and len(sw) and len(pw):
+                    n = min(len(sw), len(pw))       # 분리 후 길이가 몇 샘플 달라질 수 있다
+                    sw, pw = sw[:n], pw[:n]
+                    vp = (float((sw * pw).sum() / pw.sum()) if pw.sum() > 1e-3
+                          else float(sw.mean()))
+            if vp is None and voice_pool is not None:
+                vp = voice_pool.fake(voice_audio)
             voice_fake = vp if vp is not None else predict_fake(
                 df_model, fake_index, voice_audio, device, how=VOICE_AGG)
             if sonics is not None:

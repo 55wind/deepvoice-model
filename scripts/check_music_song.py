@@ -64,6 +64,10 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=200)
     ap.add_argument("--head", default="music_pool.pt")
+    ap.add_argument("--sonics", action="store_true",
+                    help="MERT 헤드 대신 SONICS(SpecTTTra, Suno/Udio 로 학습)로 판정한다. "
+                         "SONICS 가 여기서 잡는데 리더보드(0.4171)에서 못 잡았다면 "
+                         "평가셋 AI 음악은 Suno/Udio 계열이 아니다")
     ap.add_argument("--seed", type=int, default=912)
     a = ap.parse_args()
 
@@ -91,26 +95,45 @@ def main() -> int:
     print(f"표본 {len(pick)}개 (AI 곡 {int(y.sum())} / 사람 곡 {int((1-y).sum())})",
           flush=True)
 
-    mert = AutoModel.from_pretrained(REPO, trust_remote_code=True).to(dev).eval()
-    fe = Wav2Vec2FeatureExtractor.from_pretrained(REPO, trust_remote_code=True)
     dm = get_model("htdemucs").cpu().eval()
-    ck = torch.load(str(MODELS / a.head), map_location="cpu", weights_only=False)
-    head = nn.Sequential(nn.Linear(768, 256), nn.ReLU(), nn.Dropout(0.3),
-                         nn.Linear(256, 2))
-    head.load_state_dict(ck["state"])
-    head = head.to(dev).eval()
-    mu = torch.from_numpy(np.asarray(ck["mu"], np.float32)).to(dev)
-    sd = torch.from_numpy(np.asarray(ck["sd"], np.float32)).to(dev)
-    print(f"헤드 {a.head} (자기 검증 EER {ck.get('eer'):.4f})", flush=True)
+    if a.sonics:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "sub_hybrid", ROOT / "submit_hybrid" / "script.py")
+        S = importlib.util.module_from_spec(spec)
+        sys.modules["sub_hybrid"] = S
+        spec.loader.exec_module(S)
+        son = S.SonicsMusicModel(torch.device(dev))
+        if son.model is None:
+            sys.exit("SONICS 로드 실패")
+        print("판정기 SONICS SpecTTTra-alpha-120s (제로샷)", flush=True)
 
-    def score(x16):
+        def score(x16):
+            v = son.music_fake(np.asarray(x16, np.float32))
+            return float("nan") if v is None else float(v)
+    else:
+        mert = AutoModel.from_pretrained(REPO, trust_remote_code=True).to(dev).eval()
+        fe = Wav2Vec2FeatureExtractor.from_pretrained(REPO, trust_remote_code=True)
+        ck = torch.load(str(MODELS / a.head), map_location="cpu", weights_only=False)
+        head = nn.Sequential(nn.Linear(768, 256), nn.ReLU(), nn.Dropout(0.3),
+                             nn.Linear(256, 2))
+        head.load_state_dict(ck["state"])
+        head = head.to(dev).eval()
+        mu = torch.from_numpy(np.asarray(ck["mu"], np.float32)).to(dev)
+        sd = torch.from_numpy(np.asarray(ck["sd"], np.float32)).to(dev)
+        print(f"헤드 {a.head} (자기 검증 EER {ck.get('eer'):.4f})", flush=True)
+
+    def mert_score(x16):
         x = librosa.resample(np.asarray(x16, np.float32), orig_sr=16000,
                              target_sr=MERT_SR)[: int(MAX_SEC * MERT_SR)]
         inp = fe(x, sampling_rate=MERT_SR, return_tensors="pt")
         with torch.inference_mode():
             z = mert(inp["input_values"].to(dev)).last_hidden_state.mean(dim=1)
             z = (z - mu) / sd
-            return float(torch.softmax(head(z.float()), dim=-1)[0, 1])
+                return float(torch.softmax(head(z.float()), dim=-1)[0, 1])
+
+    if not a.sonics:
+        score = mert_score
 
     mix, stem = [], []
     t0 = time.time()
