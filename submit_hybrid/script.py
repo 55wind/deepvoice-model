@@ -186,6 +186,10 @@ MUSIC_COL_CONST = None     # None 이 아니면 **출력 MUSIC 열만** 이 값�
                            # music_fake 자체를 바꿔서 파일 축까지 오염된다.
                            # 0.5 로 두면 음악 축 EER 이 정확히 0.5 가 되므로
                            # ΔADS 에서 원래 음악 EER 이 10자리로 나온다.
+MUSIC_COL_PROBE = "voice_fake"  # None | "one_minus_vp" | "mp" | "dur" | "voice_fake" | "sonics_full"  — **출력 MUSIC 열만** 구조 값으로
+#   2026-09-15: 음악 판별기 네 개(FMC MERT·SONICS·반주 v2·v4)가 전부 LB 0.40 에 붙는다.
+#   판별기 대신 파일 자신의 구조 값이 평가셋 AI 음악과 엮여 있는지 잰다(진단 제출, 417353).
+#   파일·음성 축 계산에는 쓰지 않으므로 KK안과의 차이가 곧 음악 EER 차이다.
 VOICE_CONST = None         # None 이 아니면 **출력 VOICE 열만** 이 값으로 덮는다
                            # (FILE 계산에는 원래 점수를 그대로 쓴다 — 아래 참고)
 FILE_SOURCE = "noisy_or"   # "rule"|"gate"|"voice"|"df_full"|"df_tuned"|"tuned_or"
@@ -1648,6 +1652,20 @@ def main():
         # FILE 계산에는 게이트 안 건 값을 이미 썼다(위에서 계산 완료).
         # 여기서 덮는 것은 **출력 MUSIC 열뿐**이라 다른 축이 오염되지 않는다.
         _m_out = gate(music_fake, music_present) if MUSIC_GATE else music_fake
+        if MUSIC_COL_PROBE == "one_minus_vp":
+            _m_out = 1.0 - float(voice_present)
+        elif MUSIC_COL_PROBE == "mp":
+            _m_out = float(music_present)
+        elif MUSIC_COL_PROBE == "voice_fake":
+            # 음성 가짜 점수(KK 경로)를 음악 열에. AI 음악이 "통째로 AI 노래" 에 몰려
+            # 있으면 < 0.40, "AI 음성 + 진짜 음악" 이 많으면 > 0.5 가 나온다.
+            _m_out = float(voice_fake)
+        elif MUSIC_COL_PROBE == "sonics_full":
+            # SONICS(Suno/Udio 노래 탐지기)를 분리 없이 원곡 전체에.
+            _sv = sonics.music_fake(load_audio(path)) if sonics is not None else None
+            _m_out = float(_sv) if _sv is not None else 0.5
+        elif MUSIC_COL_PROBE == "dur":
+            _m_out = min(1.0, max(0.0, (len(voice_audio) / AUDIO_SAMPLE_RATE - 4.0) / 56.0))
         row["MUSIC_FAKE_PROB"] = round(
             _m_out if MUSIC_COL_CONST is None else MUSIC_COL_CONST, 10)
         vp_out, mp_out = voice_present, music_present

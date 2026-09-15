@@ -56,6 +56,9 @@ HTDemucs, PANNs, MERT, SONICS 다섯이다. AASIST 와 AI 음악 탐지기는 �
 | MLAAD v5 한국어 12종 | `mueller91/MLAAD` | CC-BY-NC-4.0 | 공개 | **가짜 한국어 음성(FS) 12,000개.** TTS 8종 학습 / 4종 검증으로 생성기 홀드아웃 | 2026-09-12 |
 | FakeMusicCaps | FakeMusicCaps (생성기 5종) | CC-BY-NC-4.0 | 공개 | 가짜 음악(FM) 27,605개. 4종 학습 / 2종(mustango·stableaudio) 검증 | 2026-09-12 |
 | CtrSVDD | Zenodo 12703261, SVDD Challenge 2024, arXiv 2406.02438 | CC-BY-NC-ND-4.0 | 파일 | 가짜·진짜 **가창**(FV/RV). 공격 A01~A08 학습 / A09~A14 검증 — 주최측이 설계한 생성기 홀드아웃. 같은 가수·같은 코퍼스 안에서 갈려 코퍼스 지름길이 없다 | 2026-09-13 |
+| Suno Audio Dataset | `humair025/suno-audio` (HF) | MIT | 공개 | **가짜 음악(FM/FV).** Suno 생성곡 49,698 개 중 10배치(고유 약 6,500곡). 연주곡 · 한국어 노래 · 일반 노래로 분류해 가운데 30초 저장(`scripts/extract_suno_humair.py`). 곡 자체는 Suno 생성물 | 2026-09-15 |
+| KsponSpeech | AI Hub 한국어 음성(dataSetSn=123) | AIHub-NIA, **국외 반출 금지** | 파일 | 진짜 한국어 스튜디오 음성(RS). 헤더 없는 PCM 을 FLAC 으로(`scripts/extract_kspon.py`). 대역 지름길 해소용 | 2026-09-13 |
+| Zeroth-Korean | OpenSLR SLR40 | CC-BY-4.0 | 공개 | 진짜 한국어 스튜디오 음성(RS). 대역 지름길 해소용 | 2026-09-13 |
 
 ## 자체 생성 데이터
 
@@ -110,3 +113,12 @@ BY-NC-ND 는 **변형물의 배포**만 금지하고 원본 그대로의 재배�
 - ASVspoof 2019 LA 의 정확한 라이선스 문구를 배포처에서 받아 `파일` 로 승격할 것.
 - FMA 는 트랙별 라이선스가 다르다. 실제로 쓴 트랙의 목록과 각 라이선스를
   뽑아둬야 한다(`data/external/raw/fma-metadata` 에 원자료가 있다).
+
+## 우리가 섞은 학습 데이터 — 말소리 겹침 (2026-09-15, 사용자 승인)
+
+음악 헤드 v4 는 AI 음악과 진짜 음악 **양쪽에 같은 분포로** 한국어 진짜 말소리를 겹친
+학습 항목을 쓴다(말소리 -23 dBFS 위에 음악 0/-5/-10/-15/-20 dB, 가운데 12초).
+토크 417333 운영진 답변("가공 데이터는 원본 데이터와 재현 가능한 코드·설정값·seed 제출")에
+따라 **원본 파일 + `scripts/build_music_v4_items.py`(seed 2026915) + 목록 JSON
+(`data/external/feats/items_v4_*.json`, 원본 경로·음량 명시) + `scripts/cache_music_items.py`**
+를 2차 평가 자료로 제출한다. 섞인 오디오 자체는 저장하지 않는다(임베딩만 캐시).
