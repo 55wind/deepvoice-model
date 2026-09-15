@@ -186,7 +186,7 @@ MUSIC_COL_CONST = None     # None 이 아니면 **출력 MUSIC 열만** 이 값�
                            # music_fake 자체를 바꿔서 파일 축까지 오염된다.
                            # 0.5 로 두면 음악 축 EER 이 정확히 0.5 가 되므로
                            # ΔADS 에서 원래 음악 EER 이 10자리로 나온다.
-MUSIC_COL_PROBE = "voice_fake"  # None | "one_minus_vp" | "mp" | "dur" | "voice_fake" | "sonics_full"  — **출력 MUSIC 열만** 구조 값으로
+MUSIC_COL_PROBE = None     # None | "one_minus_vp" | "mp" | "dur" | "voice_fake" | "sonics_full"  — **출력 MUSIC 열만** 구조 값으로
 #   2026-09-15: 음악 판별기 네 개(FMC MERT·SONICS·반주 v2·v4)가 전부 LB 0.40 에 붙는다.
 #   판별기 대신 파일 자신의 구조 값이 평가셋 AI 음악과 엮여 있는지 잰다(진단 제출, 417353).
 #   파일·음성 축 계산에는 쓰지 않으므로 KK안과의 차이가 곧 음악 EER 차이다.
