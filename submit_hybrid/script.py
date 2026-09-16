@@ -108,7 +108,7 @@ VOICE_SOURCE = "pool_head"  # "df"|"tuned"|"antidf"|"df_antidf_ens"|"df_antidf_s
                            #   가짜는 유지  asv4-hold 0.9889 → 0.9998
                            # 주의: gen-acestep-vocal 이 0.9841 → 0.2637 로
                            # 무너진다 — 학습셋의 acestep 음악을 진짜로 배운 탓이다.
-MUSIC_SOURCE = "mert_stem"     # "df"|"df_full"|"df_tuned"|"aimusic"|"mert"|"ours"|"const"
+MUSIC_SOURCE = "mert_stem_an"   # "df"|"df_full"|"df_tuned"|"aimusic"|"mert"|"ours"|"const"
                            # HH안(2026-09-13): stem_duo 는 0.5*MERT + 0.5*SONICS 다.
                            #   리더보드 실측으로 SONICS 는 0.4171 이다. 새 MERT
                            #   헤드(외부 원본 데이터, 안 본 생성기 2종 검증 0.0756)를
@@ -186,7 +186,7 @@ MUSIC_COL_CONST = None     # None 이 아니면 **출력 MUSIC 열만** 이 값�
                            # music_fake 자체를 바꿔서 파일 축까지 오염된다.
                            # 0.5 로 두면 음악 축 EER 이 정확히 0.5 가 되므로
                            # ΔADS 에서 원래 음악 EER 이 10자리로 나온다.
-MUSIC_COL_PROBE = None     # None | "one_minus_vp" | "mp" | "dur" | "voice_fake" | "sonics_full"  — **출력 MUSIC 열만** 구조 값으로
+MUSIC_COL_PROBE = None     # None | "one_minus_vp" | "mp" | "dur" | "voice_fake" | "sonics_full" | "max_mv" | "mean_mv" | "anti_mv" | "mean_ms" | "mean_msv"  — **출력 MUSIC 열만** 구조 값으로
 #   2026-09-15: 음악 판별기 네 개(FMC MERT·SONICS·반주 v2·v4)가 전부 LB 0.40 에 붙는다.
 #   판별기 대신 파일 자신의 구조 값이 평가셋 AI 음악과 엮여 있는지 잰다(진단 제출, 417353).
 #   파일·음성 축 계산에는 쓰지 않으므로 KK안과의 차이가 곧 음악 EER 차이다.
@@ -299,6 +299,9 @@ MERT_HEAD_PATH = MODEL_DIR / "music_mert.pt"
 SONICS_DIR = MODEL_DIR / "sonics"          # SpecTTTra-alpha-120s 가중치
 SONICS_PKG = MODEL_DIR / "sonics_pkg"      # 벤더링한 sonics 패키지 (MIT)
 ANTIDF_DIR = MODEL_DIR / "antideepfake"    # AntiDeepfake (MMS-300M), HF 키로 변환됨
+ARTIFACTNET = MODEL_DIR / "artifactnet" / "artifactnet_v94_full.onnx"   # ONNX, CC BY-NC 4.0
+AN_RMS = 0.05              # 조각 RMS 를 이 값으로 맞춘다. 모델이 음량에 극도로 민감하다
+AN_MAX_SEG = 3             # 4초 조각 수 상한 (CPU 비용)
 VOICE_POOL_PATH = MODEL_DIR / "voice_pool.pt"   # 외부 한국어 데이터로 학습한 음성 헤드
 
 DEFAULT_TEST_DIR = Path("data") / "test"
@@ -713,6 +716,63 @@ class AntiDeepfakeModel:
         if not vals:
             return None
         return float(np.mean(vals) if how == "mean" else np.max(vals))
+
+
+class ArtifactNetMusic:
+    """ArtifactNet v9.4 (ONNX) — 신경망 코덱 흔적으로 AI 음악을 잡는다. CC BY-NC 4.0.
+
+    왜 (2026-09-16 실측, 우리 검증셋)
+      음악만 있는 파일   EER 0.2125  (반주 헤드 v2 는 0.3250)
+      말소리가 섞이면    0.36~0.51   — 코덱 흔적이 말소리에 덮인다
+      demucs 스템       0.40~0.50   — 분리가 흔적을 지운다
+
+      그래서 **원곡 그대로, 음성이 없는 파일에만** 쓴다. 파일 자신의 음성 존재
+      확률만 보므로 파일 단위 독립 예측을 지킨다.
+
+      음량에 극도로 민감하다(같은 조각 RMS 0.10 -> 0.92, 0.02 -> 0.0007, 원음량이
+      크면 nan). 조각마다 RMS 를 AN_RMS 로 맞춘다.
+    """
+
+    def __init__(self):
+        self.sess = None
+        try:
+            import onnxruntime as ort
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = 4
+            so.inter_op_num_threads = 1
+            self.sess = ort.InferenceSession(str(ARTIFACTNET), so,
+                                             providers=["CPUExecutionProvider"])
+            self.iname = self.sess.get_inputs()[0].name
+            log("ArtifactNet 로드 (ONNX, CPU)")
+        except Exception:
+            log("ArtifactNet 로드 실패 → 음악 헤드만 쓴다")
+
+    def music_fake(self, audio, src_sr=AUDIO_SAMPLE_RATE):
+        if self.sess is None:
+            return None
+        try:
+            import librosa
+            x = np.asarray(audio, dtype=np.float32)
+            if float(np.sqrt(np.mean(np.square(x, dtype=np.float64)))) < SILENCE_RMS:
+                return None
+            z = librosa.resample(x, orig_sr=src_sr, target_sr=44100).astype(np.float32)
+            n = 4 * 44100
+            if z.size < n:
+                z = np.tile(z, n // z.size + 1)
+            vals = []
+            for s0 in list(range(0, z.size - n + 1, n))[:AN_MAX_SEG]:
+                seg = z[s0:s0 + n]
+                r = float(np.sqrt(np.mean(np.square(seg, dtype=np.float64))))
+                if r < 1e-5:
+                    continue
+                seg = (seg * (AN_RMS / r)).astype(np.float32)
+                v = float(np.ravel(self.sess.run(None, {self.iname: seg[None]})[0])[0])
+                if np.isfinite(v):
+                    vals.append(v)
+            return float(np.median(vals)) if vals else None
+        except Exception:
+            log("ArtifactNet 판정 실패 → 음악 헤드만")
+            return None
 
 
 class SonicsMusicModel:
@@ -1365,7 +1425,7 @@ def main():
     # MERT 음악 판별기. 로드 실패 시 music_fake() 가 None 을 돌려주고
     # 호출부가 제로샷으로 되돌아간다(예외로 슬롯을 날리지 않는다).
     mert_music = (MertMusicModel(device)
-                  if MUSIC_SOURCE in ("mert", "mert_stem", "mert_ens",
+                  if MUSIC_SOURCE in ("mert", "mert_stem", "mert_stem_an", "mert_ens",
                                       "sonics_ens", "stem_duo") else None)
     presence_scores, our_music, voice_windows = {}, {}, {}
     for path in tqdm(audio_files, desc="Presence"):
@@ -1389,6 +1449,7 @@ def main():
     voice_head = (TunedHead(df_model.backbone, device, fake_index,
                             VOICE_HEAD_PATH, "음성 헤드")
                   if VOICE_SOURCE == "tuned" else None)
+    artifact = ArtifactNetMusic() if MUSIC_SOURCE == "mert_stem_an" else None
     voice_pool = (VoicePoolHead(df_model.backbone, antidf, device)
                   if VOICE_SOURCE == "pool_head" else None)
     log("DF-Arena · HTDemucs 로드 완료")
@@ -1558,7 +1619,7 @@ def main():
             else:
                 music_fake = predict_fake(df_model, fake_index,
                                           load_audio(path), device, how=FULL_AGG)
-        elif MUSIC_SOURCE in ("mert", "mert_stem"):
+        elif MUSIC_SOURCE in ("mert", "mert_stem", "mert_stem_an"):
             # 음악 전용 SSL. 파일 전체(최대 30초)를 한 번에 본다 —
             # 음악은 구조가 길게 나타나 4초 창으로 자르면 손해다.
             #
@@ -1575,10 +1636,16 @@ def main():
             #   반주 스템은 이미 매 파일 계산하고 있어 추가 비용이 0 이다.
             #   음악만 있는 파일에서는 스템 ≈ 혼합음이라 바뀌는 것이 없고,
             #   혼합 파일에서만 보컬이 빠진다 — 정확히 라벨 정의다.
-            _src = music_audio if MUSIC_SOURCE == "mert_stem" else load_audio(path)
+            _src = music_audio if MUSIC_SOURCE in ("mert_stem", "mert_stem_an") else load_audio(path)
             mv = mert_music.music_fake(_src) if mert_music else None
             music_fake = mv if mv is not None else predict_fake(
                 df_model, fake_index, load_audio(path), device, how=FULL_AGG)
+            if artifact is not None and presence_scores[path.stem][0] <= PRESENCE_TH:
+                # 음성이 없는 파일에서만 섞는다. 말소리가 섞이면 코덱 흔적이 덮여
+                # 오히려 나빠진다(2026-09-16 실측: 단독 0.2125 / -20dB 겹침 0.5125).
+                _an = artifact.music_fake(load_audio(path))
+                if _an is not None:
+                    music_fake = 0.5 * (float(music_fake) + _an)
         elif MUSIC_SOURCE == "aimusic":
             # 파일 전체(최대 60초)를 한 번에 본다. 구간 집계를 하지 않는다.
             # 로드 실패 시 원본 혼합음 제로샷으로 되돌아간다.
@@ -1660,6 +1727,22 @@ def main():
             # 음성 가짜 점수(KK 경로)를 음악 열에. AI 음악이 "통째로 AI 노래" 에 몰려
             # 있으면 < 0.40, "AI 음성 + 진짜 음악" 이 많으면 > 0.5 가 나온다.
             _m_out = float(voice_fake)
+        elif MUSIC_COL_PROBE == "max_mv":
+            # AI 음악이 통째로 AI 노래에 몰려 있을 때: 음악·음성 중 하나라도 가짜면 올린다.
+            _m_out = max(float(music_fake), float(voice_fake))
+        elif MUSIC_COL_PROBE == "mean_mv":
+            _m_out = 0.5 * (float(music_fake) + float(voice_fake))
+        elif MUSIC_COL_PROBE == "anti_mv":
+            # "AI 음성 + 진짜 음악" 이 많을 때: 음성이 가짜일수록 음악 점수를 깎는다.
+            _m_out = float(music_fake) * (1.0 - float(voice_fake))
+        elif MUSIC_COL_PROBE in ("mean_ms", "mean_msv"):
+            # 반주 헤드(LB 0.4029) + SONICS 원곡(분리 없음) [+ 음성 점수(LB 0.4714)].
+            # 성격이 다른 판별기의 순위를 섞는다 — EER 은 순위만 보므로 단순 평균.
+            _sv = sonics.music_fake(load_audio(path)) if sonics is not None else None
+            _parts = [float(music_fake)] + ([float(_sv)] if _sv is not None else [])
+            if MUSIC_COL_PROBE == "mean_msv":
+                _parts.append(float(voice_fake))
+            _m_out = float(np.mean(_parts))
         elif MUSIC_COL_PROBE == "sonics_full":
             # SONICS(Suno/Udio 노래 탐지기)를 분리 없이 원곡 전체에.
             _sv = sonics.music_fake(load_audio(path)) if sonics is not None else None

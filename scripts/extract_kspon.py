@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -66,7 +67,11 @@ def main() -> int:
     DEST.mkdir(parents=True, exist_ok=True)
     done = short = fail = 0
     for p in files:
-        out = DEST / (p.relative_to(SRC).as_posix().replace("/", "_")[:-4] + ".flac")
+        # 파일명은 ASCII 로만 만든다. 원본 폴더명에 한글이 들어 있어서 그대로 쓰면
+        # 경로 인코딩이 도구마다 달라 깨진다(2026-09-16 에 5,346개를 다시 이름 바꿨다).
+        rel = p.relative_to(SRC).as_posix()
+        name = "kspon_" + re.sub(r"[^A-Za-z0-9._-]+", "_", rel.split("/", 1)[-1])[:-4].strip("_")
+        out = DEST / f"{name}.flac"
         if out.is_file() and out.stat().st_size > 0:
             done += 1
             continue
