@@ -71,6 +71,8 @@ def main() -> int:
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--seed", type=int, default=912)
     ap.add_argument("--no-mix", action="store_true", help="겹침 항목 없이(비교용)")
+    ap.add_argument("--add-train", default="", help="학습에 붙일 캐시 폴더(쉼표)")
+    ap.add_argument("--add-val", default="", help="검증에 더할 캐시 폴더 name=dir (쉼표)")
     ap.add_argument("--out", default="music_v4.pt")
     a = ap.parse_args()
     import torch
@@ -79,13 +81,16 @@ def main() -> int:
 
     tr_dirs = ["mert_song_music_v2_train", "mert_song_music_v2fma_train", "mert_song_music_v2musan_train",
                "mitem_v4_train_suno"] + ([] if a.no_mix else ["mitem_v4_train_mix"])
+    tr_dirs += [d.strip() for d in a.add_train.split(",") if d.strip()]
     parts = [load(FEATS / d) for d in tr_dirs if (FEATS / d / "emb.npy").exists()]
     Xt = np.concatenate([p[0] for p in parts]); yt = np.concatenate([p[1] for p in parts])
     dt = np.concatenate([p[2] for p in parts])
     print(f"학습 {len(yt):,}  가짜 {yt.mean():.1%}\n  {dict(Counter(zip(yt.tolist(), dt.tolist())))}")
 
     V = {}
-    for name, d in (("v2val", "mert_song_music_v2_val"), ("bgm", "mitem_v4_val_bgm"), ("suno", "mitem_v4_val_suno")):
+    extra_val = [tuple(x.split("=", 1)) for x in a.add_val.split(",") if "=" in x]
+    for name, d in [("v2val", "mert_song_music_v2_val"), ("bgm", "mitem_v4_val_bgm"),
+                    ("suno", "mitem_v4_val_suno")] + extra_val:
         if (FEATS / d / "emb.npy").exists():
             V[name] = load(FEATS / d)
     for k, v in V.items():
@@ -145,8 +150,16 @@ def main() -> int:
             k = lv == L
             print(f"    {L:6s} EER {eer(P['bgm'][k], yb[k]):.4f}   AI 적발 {(P['bgm'][k][yb[k]==1] > 0.5).mean():5.1%}  "
                   f"진짜 오탐 {(P['bgm'][k][yb[k]==0] > 0.5).mean():5.1%}   (v2: 0.3250/0.3625/0.3625/0.3750)")
-    if "suno" in P:
-        print(f"  suno 검증 적발 {(P['suno'] > 0.5).mean():.1%}  (n={len(P['suno'])})")
+    for k in P:
+        if k in ("v2val", "bgm"):
+            continue
+        yk, rk = V[k][1], V[k][3]
+        line = f"  {k}: n={len(yk)}  적발 {(P[k][yk==1] > 0.5).mean():.1%}" if (yk == 1).any() else f"  {k}: n={len(yk)}"
+        print(line)
+        if len(set(rk)) > 1:
+            for d in sorted(set(rk)):
+                sel = rk == d          # m 은 모델 변수라 가리면 안 된다
+                print(f"    {d:30s} {int(sel.sum()):5d}  중앙 {np.median(P[k][sel]):.4f}  P>0.5 {(P[k][sel] > 0.5).mean():5.1%}")
 
     MODELS.mkdir(exist_ok=True)
     torch.save({"state": {k: v.cpu() for k, v in m.state_dict().items()}, "mu": mu, "sd": sd,

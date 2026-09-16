@@ -108,7 +108,7 @@ VOICE_SOURCE = "pool_head"  # "df"|"tuned"|"antidf"|"df_antidf_ens"|"df_antidf_s
                            #   가짜는 유지  asv4-hold 0.9889 → 0.9998
                            # 주의: gen-acestep-vocal 이 0.9841 → 0.2637 로
                            # 무너진다 — 학습셋의 acestep 음악을 진짜로 배운 탓이다.
-MUSIC_SOURCE = "mert_stem_an"   # "df"|"df_full"|"df_tuned"|"aimusic"|"mert"|"ours"|"const"
+MUSIC_SOURCE = "mert_stem"   # "df"|"df_full"|"df_tuned"|"aimusic"|"mert"|"ours"|"const"
                            # HH안(2026-09-13): stem_duo 는 0.5*MERT + 0.5*SONICS 다.
                            #   리더보드 실측으로 SONICS 는 0.4171 이다. 새 MERT
                            #   헤드(외부 원본 데이터, 안 본 생성기 2종 검증 0.0756)를
