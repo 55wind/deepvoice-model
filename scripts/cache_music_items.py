@@ -68,10 +68,13 @@ def main() -> int:
     ap.add_argument("--items", required=True)
     ap.add_argument("--tag", required=True)
     ap.add_argument("--max-items", type=int, default=0)
+    ap.add_argument("--layers", action="store_true",
+                    help="MERT 13개 층 평균을 전부 저장한다(mlay_<tag>, float16). 2026-09-18 층 탐침: "
+                         "마지막 층 0.2550 -> 전 층 0.1800 (r2 교차검증)")
     a = ap.parse_args()
 
     items = json.loads(Path(a.items).read_text(encoding="utf-8"))
-    out = FEATS / f"mitem_{a.tag}"
+    out = FEATS / (f"mlay_{a.tag}" if a.layers else f"mitem_{a.tag}")
     out.mkdir(parents=True, exist_ok=True)
     man, emb_p, done_p = out / "manifest.json", out / "emb.npy", out / "done.npy"
     if man.exists():
@@ -80,7 +83,8 @@ def main() -> int:
         emb = np.lib.format.open_memmap(emb_p, mode="r+"); done = np.load(done_p)
     else:
         man.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
-        emb = np.lib.format.open_memmap(emb_p, mode="w+", dtype=np.float32, shape=(len(items), 768))
+        emb = np.lib.format.open_memmap(emb_p, mode="w+", dtype=np.float16 if a.layers else np.float32,
+                                        shape=(len(items), 13, 768) if a.layers else (len(items), 768))
         emb[:] = 0; done = np.zeros(len(items), np.uint8); np.save(done_p, done)
     todo = np.flatnonzero(done == 0)
     print(f"{a.tag}: 전체 {len(items):,} 남은 {len(todo):,}", flush=True)
@@ -131,7 +135,11 @@ def main() -> int:
             y = librosa.resample(stem, orig_sr=SR, target_sr=MERT_SR)
             inp = fe(y, sampling_rate=MERT_SR, return_tensors="pt")
             with torch.inference_mode():
-                emb[i] = mert(inp["input_values"].to(dev)).last_hidden_state.mean(1)[0].float().cpu().numpy()
+                if a.layers:
+                    hs = mert(inp["input_values"].to(dev), output_hidden_states=True).hidden_states
+                    emb[i] = torch.stack([h.mean(1)[0] for h in hs]).float().cpu().numpy().astype(np.float16)
+                else:
+                    emb[i] = mert(inp["input_values"].to(dev)).last_hidden_state.mean(1)[0].float().cpu().numpy()
         except Exception as exc:
             if "cuda" in str(exc).lower():
                 emb.flush(); np.save(done_p, done)

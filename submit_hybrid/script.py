@@ -601,7 +601,13 @@ class MertMusicModel:
                 str(MERT_DIR), trust_remote_code=True, local_files_only=True)
             ck = torch.load(str(MERT_HEAD_PATH), map_location="cpu",
                             weights_only=False)
-            head = nn.Sequential(nn.Linear(768, 256), nn.ReLU(),
+            # pool 이 있으면 MERT 13개 층 헤드다(2026-09-18, scripts/train_music_layers.py).
+            #   r2 층 탐침: 마지막 층 0.2550 -> 전 층 0.1800. 없으면 예전 마지막 층 헤드.
+            self.pool = ck.get("pool")
+            self.layer_w = (torch.from_numpy(np.asarray(ck["layer_w"], np.float32)).to(device)
+                            if self.pool == "wsum" else None)
+            din = 13 * 768 if self.pool == "concat" else 768
+            head = nn.Sequential(nn.Linear(din, 256), nn.ReLU(),
                                  nn.Dropout(0.3), nn.Linear(256, 2))
             head.load_state_dict(ck["state"])
             self.model = head.to(device).eval()
@@ -610,7 +616,7 @@ class MertMusicModel:
             self.sd = torch.from_numpy(np.asarray(ck["sd"], dtype=np.float32)).to(device)
             self.sr = int(self.fe.sampling_rate)
             log(f"MERT 음악 판별기 로드 (검증 EER {ck.get('eer'):.4f}, "
-                f"{self.sr}Hz)")
+                f"{self.sr}Hz, pool={self.pool or 'last-layer'})")
         except Exception:
             log("MERT 음악 판별기 로드 실패 → 중립값")
             log(traceback.format_exc())
@@ -637,9 +643,23 @@ class MertMusicModel:
                 a = a[: int(30.0 * self.sr)]
             inp = self.fe(a, sampling_rate=self.sr, return_tensors="pt")
             with torch.inference_mode():
-                o = self.ssl(inp["input_values"].to(self.device))
-                z = o.last_hidden_state.mean(dim=1)
-                z = (z - self.mu) / self.sd
+                if self.pool:
+                    hs = self.ssl(inp["input_values"].to(self.device),
+                                  output_hidden_states=True).hidden_states
+                    z = torch.stack([h.mean(dim=1)[0] for h in hs])[None].float()   # (1,13,768)
+                    z = (z - self.mu) / self.sd
+                    if self.pool == "last":
+                        z = z[:, 12]
+                    elif self.pool == "mean":
+                        z = z.mean(1)
+                    elif self.pool == "concat":
+                        z = z.reshape(1, -1)
+                    else:
+                        z = (self.layer_w[None, :, None] * z).sum(1)
+                else:
+                    o = self.ssl(inp["input_values"].to(self.device))
+                    z = o.last_hidden_state.mean(dim=1)
+                    z = (z - self.mu) / self.sd
                 p = torch.softmax(self.model(z.float()), dim=-1)
             return float(p[0, 1])
         except Exception:
