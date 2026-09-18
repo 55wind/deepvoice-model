@@ -29,7 +29,8 @@ for _s in (sys.stdout, sys.stderr):
         _s.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parents[1]
-REP = ROOT / "data" / "external" / "interim" / "replica" / "r2"
+_TAG = sys.argv[2] if len(sys.argv) > 2 else "r2"      # extract r3 처럼 태그를 받는다
+REP = ROOT / "data" / "external" / "interim" / "replica" / _TAG
 OUT = REP / "mert_layers.npy"
 
 
@@ -104,4 +105,4 @@ def evaluate() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(extract() if sys.argv[1:] == ["extract"] else evaluate())
+    sys.exit(extract() if sys.argv[1:2] == ["extract"] else evaluate())

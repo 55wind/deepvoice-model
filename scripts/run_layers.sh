@@ -14,8 +14,11 @@ PY=./.venv/Scripts/python.exe
 F=data/external/feats
 
 bb_busy() {
-  n=$(powershell -NoProfile -Command "@(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { \$_.CommandLine -like '*BlackBox*' -or \$_.CommandLine -like '*_dbg*' -or \$_.CommandLine -like '*train_s2*' -or \$_.CommandLine -like '*s2_*' }).Count" | tr -d '\r')
-  [ "${n:-0}" != "0" ]
+  # 2026-09-19: 프로세스 이름이 아니라 GPU 를 실제로 쓰는지로 판단한다. 블랙박스의 CPU 작업
+  # (s3_decode_frames 등)까지 막을 이유는 없다. 내 캐싱은 청크 사이에 꺼져 있으므로 이 값은
+  # 남(블랙박스+바탕화면)이 쓰는 양이다. 블랙박스 GPU 작업은 4.5~7.6 GB, 바탕화면은 1.3~2 GB.
+  mem=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | tr -d ' ')
+  [ "${mem:-99999}" -gt 4000 ]
 }
 
 cache() {
