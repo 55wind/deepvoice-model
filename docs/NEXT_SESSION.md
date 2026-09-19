@@ -45,6 +45,20 @@ YuE 미지 기준은 이겼지만 진짜 오탐이 8→12% 로 늘었다 — 평
 4. 기각된 것: 음성 집계 교체, 파일 결합식 변경, ArtifactNet, 말소리 겹침 증강(v6),
    음악 창 집계. 근거는 HANDOFF 17~18장.
 
+## 3-B. 진행 중 — 음성 층 헤드 (2026-09-20 01:05 시작, 자동)
+
+`scratch_scripts/run_voice_layers.sh` 가 백그라운드로 돈다(로그 `logs_run_voiceL.log`).
+블랙박스가 GPU 를 놓으면 시작하고, 겹치면(8GB 초과) 스스로 끄고 다시 기다린다.
+1. `cache_voice_adlayers.py` — voice/koreal 캐시와 **같은 행**에 AntiDeepfake 전 층(emb_adL.npy) 추가
+2. `voice_layers_r2.py` — r2 음성 입력의 창별 DF + AntiDeepfake 층 특징
+3. `train_voice_layers.py` — last(대조) / mean / wsum / concat 학습 → `models/voice_L_*.pt`
+4. `gate_voice_layers.py` — r2 음성·부분생성·전화채널·파일 EER, 음성 오탐. **첫 줄 회귀값이
+   작아야(≈0) 판정이 유효** — 현재 헤드를 같은 특징으로 다시 채점해 기존 창 점수와 대조한다.
+
+판정 기준: 검증 EER 은 0.0007 로 포화라 못 쓴다. r2 **파일 EER** 과 **음성 오탐**이 둘 다
+현재 제출 헤드보다 나빠지지 않아야 한다. 통과하면 `submit_hybrid/script.py` 의 `VoicePoolHead`
+에 `ad_pool` 지원을 넣어야 한다(아직 안 했다 — 음악의 `pool` 지원과 같은 방식).
+
 ## 4. 다음에 할 일 (추천 순)
 
 1. **음성 헤드에 같은 방식 적용.** `VoicePoolHead` 는 DF-Arena(이미 전 층 주의 결합) +
