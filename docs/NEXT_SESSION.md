@@ -15,12 +15,11 @@
 - 10등 컷 ≈ 0.851. 남은 격차 약 0.10.
 - 제출 파일은 `data/external/packages/`(E: 로 가는 정션). 사용자가 직접 올린다.
 
-## 2. 대기 중인 제출 후보 — T
+## 2. 마지막 시도 — T (기각)
 
 `T_mert_concat_ab4.zip` = S 와 같은 구조(MERT 13층 concat 음악 헤드) + 학습에
 **ArtifactBench 홀드아웃 4종**(chirp v3.5 · Udio 최신 · Stable Audio v2 · Riffusion) 추가.
-빌드·CPU 검증이 백그라운드로 돌고 있다(`logs_build_T.log`, "T 끝" 이 찍히면 완료).
-끝나면 `submit_hybrid/model/music_mert.pt` 는 S 로 자동 복원된다.
+패키지는 CPU 검증까지 통과했었다. `submit_hybrid/model/music_mert.pt` 는 S 로 복원돼 있다.
 
 관문 비교 (`python scripts/gate_music_heads.py music_mert_v5_backup music_S_best music_L4_concat`):
 
