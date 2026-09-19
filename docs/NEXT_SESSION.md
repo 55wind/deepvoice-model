@@ -1,0 +1,91 @@
+# 다음 세션 인수인계 (2026-09-19 14:00)
+
+새 세션은 **이 문서 → `docs/HANDOFF.md` 17~22장 → `COMPETITION.md`** 순서로 읽는다.
+상세 근거·수치는 전부 HANDOFF 에 있다. 여기는 요약과 할 일만.
+
+## 1. 현재 위치
+
+| 제출 | LB | 비고 |
+|---|---|---|
+| **S_mert_concat_full.zip** | **0.7507110688** | **최고 기록.** `submit_hybrid/` 가 이 상태 (music_mert.pt md5 a0c0e0f0f340) |
+| O_music_v5_noan.zip | 0.7437682116 | 이전 최고 |
+| R / Q | 0.7400 / 0.7379 | 층 헤드인데 학습 데이터가 모자랐던 것 |
+
+- 대회: DACON 236749. 제출 마감 **2026-09-29**, 하루 3회. Score = 0.9·ADS + 0.1·CPS.
+- 10등 컷 ≈ 0.851. 남은 격차 약 0.10.
+- 제출 파일은 `data/external/packages/`(E: 로 가는 정션). 사용자가 직접 올린다.
+
+## 2. 대기 중인 제출 후보 — T
+
+`T_mert_concat_ab4.zip` = S 와 같은 구조(MERT 13층 concat 음악 헤드) + 학습에
+**ArtifactBench 홀드아웃 4종**(chirp v3.5 · Udio 최신 · Stable Audio v2 · Riffusion) 추가.
+빌드·CPU 검증이 백그라운드로 돌고 있다(`logs_build_T.log`, "T 끝" 이 찍히면 완료).
+끝나면 `submit_hybrid/model/music_mert.pt` 는 S 로 자동 복원된다.
+
+관문 비교 (`python scripts/gate_music_heads.py music_mert_v5_backup music_S_best music_L4_concat`):
+
+| | **YuE 미지 EER** | YuE 적발 | r2 음악 | r4 MP3 | r3 진짜 오탐 |
+|---|---|---|---|---|---|
+| O | 0.1222 | 84.3% | 0.3050 | 0.2200 | 12.0% |
+| S (최고) | 0.0594 | 94.1% | 0.3025 | 0.1800 | 8.0% |
+| **T (L4)** | **0.0561** | **98.0%** | **0.2675** | **0.1375** | 12.0% ▲ |
+
+주 기준(YuE 미지)은 통과. 진짜 오탐이 8→12% 로 늘어난 게 위험 요인. **LB 로 확인할 가치 있음.**
+T 가 S 를 이기면 `cp models/music_L4_concat.pt submit_hybrid/model/music_mert.pt`.
+
+## 3. 이번 세션에서 확정한 것 (중요도 순)
+
+1. **음악 헤드는 MERT 13개 층 이어붙임(concat)이 마지막 층보다 낫다** — LB 로 확인(S +0.0069).
+   단 **학습 데이터를 빼면 진다**(Q −0.0059, R −0.0037). 데이터는 늘리기만 할 것.
+2. **학습된 헤드를 비교할 때 믿을 로컬 지표 = 처음 보는 생성기 EER**. LB 4점 순서를 거의 맞혔다.
+   지금은 YuE 51곡(`r3/unseen_gen.json`)이 그 기준. r2 는 집계·결합식(학습 없는 변경)에만 믿을 것.
+3. 운영진 답변(talkboard 417702): **리더보드 프로빙 권장 안 함 → 불이익 가능**. 프로브 제출 금지.
+   부분 생성·다중 원천 중 일부만 AI 여도 FAKE. 성분 없는 파일은 FILE_FAKE=0.
+4. 기각된 것: 음성 집계 교체, 파일 결합식 변경, ArtifactNet, 말소리 겹침 증강(v6),
+   음악 창 집계. 근거는 HANDOFF 17~18장.
+
+## 4. 다음에 할 일 (추천 순)
+
+1. **T 제출 → 결과로 판단.** 이기면 음악 헤드 교체.
+2. **음성 헤드에 같은 방식 적용.** `VoicePoolHead` 는 DF-Arena(이미 전 층 주의 결합) +
+   AntiDeepfake `last_hidden_state`(**마지막 층만**)를 쓴다. AntiDeepfake 층들을 쓰도록 바꾸면
+   음악과 같은 효과가 날 수 있다. 음성은 파일 축(가중 0.5)을 좌우한다.
+   캐시 스크립트 `scripts/cache_voice_pool.py`, 학습 `scripts/train_voice_pool.py`.
+   **음성 학습 데이터는 한국어만** (사용자 지시, 절대 넓히지 말 것).
+3. 음악 데이터 추가: 코덱 증강 3,806개(`items_v6_codec.json`, 오디오 렌더 완료) 를
+   `--layers` 로 캐싱해 concat 에 추가. r4 에서 MP3 영향이 작아 기대는 작다.
+
+## 5. 꼭 지킬 것 (어기면 사고)
+
+- **GPU 는 BlackBox_Model 과 공유.** 시작 전 `nvidia-smi` 로 확인. 겹치면 멈춘다.
+  - 이 기계는 전원이 불안정하다(09-17 하루 4번 강제 종료). **전체 모델을 한 번에 올리지 말 것** —
+    9.8GB/165W 로 꺼졌다. 단계로 쪼갠 스크립트(`cache_replica_stems` → `score_replica_voice/music`)를 쓴다.
+  - 재부팅 후 전력 상한이 풀린다. `nvidia-smi --query-gpu=power.limit --format=csv` 가 250(또는 220)W
+    인지 확인, 아니면 사용자에게 `nvidia-smi -pl 250` 요청.
+  - 긴 GPU 작업은 감시기 달린 실행기로: `scratch_scripts/run_L4.sh` 패턴(청크 100, GPU 8GB 넘으면 즉시 중단).
+- 부하 작업(GPU·대량 CPU) 전에는 사용자에게 묻는다. 30분 넘으면 실측 소요를 보고.
+- 제출 전 `python scripts/validate_submit.py <zip> --data submit_hybrid/data --device cpu` 필수.
+  **`.venv/Scripts/python.exe` 로 돌릴 것** — 시스템 파이썬엔 librosa 가 없다.
+- 한 놉씩 바꾼 A/B 제출 금지. 파일명 30자 이하, **한글 파일명 금지**.
+- C: 에 쓰지 말 것. AI Hub 데이터는 **국외 반출 금지**(RunPod 등 해외 클라우드 불가).
+- 새 모델·데이터는 `docs/sources.md` 에 기록.
+- 다른 파일 통계를 쓰는 보정(랭크 정규화 등)은 실격.
+
+## 6. 함정 (이번에 밟은 것)
+
+- `train_music_v4.py --out` / `train_music_layers.py --out` 은 **파일명만**(경로 주면 models/models/).
+- `cache_music_items.py --tag X` 는 `mitem_X` 로 저장(`--layers` 면 `mlay_X`). 태그에 접두사 넣지 말 것.
+- `train_music_v4.py` 는 없는 캐시 폴더를 **조용히 건너뛴다**. `train_music_layers.py` 는 멈춘다.
+- 빌드 로그가 뜨기 전에 검증을 돌리면 BadZipFile. 빌드 완료(`최상위:` 줄) 확인 후 검증.
+- Windows 에서 `pkill -f` 는 Git sh 를 못 죽인다. PowerShell `Stop-Process` 로.
+
+## 7. 주요 파일
+
+| 용도 | 경로 |
+|---|---|
+| 제출 스크립트 | `submit_hybrid/script.py` (층 헤드 지원: 체크포인트에 `pool` 키) |
+| 음악 층 헤드 학습 | `scripts/train_music_layers.py --pool concat --stage {2,4}` |
+| 층 캐싱 | `scripts/cache_music_items.py --layers` / `scripts/run_layers.sh` |
+| 관문 채점 | `scripts/gate_music_heads.py <models 안 이름들>` |
+| 복제본 | `data/external/interim/replica/r2`(1,200 균형) · `r3`(노래 450) · `r4`(코덱 900) |
+| 모델 | `models/music_S_best.pt`(=S) · `music_L4_concat.pt`(=T) · `music_mert_v5_backup.pt`(=O) |

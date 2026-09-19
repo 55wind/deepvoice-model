@@ -37,6 +37,10 @@ TRAIN = {1: ["mlay_L_v2_train", "mlay_L_v2fma", "mlay_L_v2musan"],
          # 3 = 1단계 + ArtifactBench 21종. 2026-09-19: Q 가 1단계로만 학습돼 안 본 생성기
          #     적발이 85.3% -> 52.0% 로 떨어졌다. v5 의 일반화는 ArtifactBench 에서 왔다.
          3: ["mlay_L_v2_train", "mlay_L_v2fma", "mlay_L_v2musan", "mlay_L_v5_ai"],
+         # 4 = 2단계(S, LB 0.7507) + 홀드아웃이던 ArtifactBench 4종(chirp v3.5·Udio 최신·
+         #     Stable Audio v2·Riffusion). YuE 만 미지 판정용으로 남긴다. 2026-09-19.
+         4: ["mlay_L_v2_train", "mlay_L_v2fma", "mlay_L_v2musan",
+             "mlay_L_v5_ai", "mlay_L_suno", "mlay_L_mix", "mlay_L_ab_extra"],
          2: ["mlay_L_v2_train", "mlay_L_v2fma", "mlay_L_v2musan",
              "mlay_L_v5_ai", "mlay_L_suno", "mlay_L_mix"]}
 VAL = [("v2val", "mlay_L_v2_val"), ("bgm", "mlay_L_bgm")]
@@ -78,7 +82,7 @@ def load(folder: Path):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pool", choices=["last", "mean", "concat", "wsum"], default="wsum")
-    ap.add_argument("--stage", type=int, choices=[1, 2, 3], default=1)
+    ap.add_argument("--stage", type=int, choices=[1, 2, 3, 4], default=1)
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", required=True, help="models/ 안의 파일명만")

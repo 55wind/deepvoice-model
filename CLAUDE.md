@@ -2,7 +2,7 @@
 
 DACON 236749 딥보이스 탐지 모델 대회.
 
-**새 세션은 [docs/HANDOFF.md](docs/HANDOFF.md) 부터 읽어라.** 제출 25회의 전체 기록,
+**새 세션은 [docs/NEXT_SESSION.md](docs/NEXT_SESSION.md) → [docs/HANDOFF.md](docs/HANDOFF.md) 17장부터 읽어라.** 제출 25회의 전체 기록,
 리더보드 역산 실측치, 근본 원인 진단, 다음에 할 일이 전부 거기 있다.
 
 규정·평가식·제출 규격은 [COMPETITION.md](COMPETITION.md)가 단일 기준 문서다.
