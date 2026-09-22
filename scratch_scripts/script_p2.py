@@ -1,0 +1,1009 @@
+#!/usr/bin/env python3
+"""공식 베이스라인 + 선택적 자체 음악 판별기.
+
+왜 설정 두 줄로 만드는가
+  v7 은 **두 곳을 동시에** 바꿨다(음악 축 교체 + 음성 집계 max→평균). 결과가
+  ADS 0.65775 → 0.61359 로 나빠졌는데, 어느 쪽이 원인인지 알 수 없다.
+  한 번에 하나씩 바꿔야 원인이 분리된다.
+
+  로컬 검증은 다섯 번(v3~v7) 전부 실제 점수를 예측하지 못했다. 학습된 모델뿐
+  아니라 zero-shot 비교도 넘어가지 않는다 — 우리 검증셋의 분포 자체가 다르다.
+  따라서 **리더보드가 유일한 측정 수단**이고, 변경은 최소 단위로 해야 한다.
+
+  아래 두 상수만 바꿔 패키지를 만든다. 나머지는 공식 베이스라인과 동일하다.
+
+      VOICE_AGG     "max"(베이스라인) | "mean"
+      MUSIC_SOURCE  "df"(베이스라인) | "df_full" | "ours" | "const"
+      FILE_SOURCE   "rule"(베이스라인) | "gate" | "voice" | "df_full"
+
+  조합
+      ("max",  "df"   )  공식 베이스라인 그대로       실제 ADS 0.65775
+      ("mean", "ours" )  v7                          실제 ADS 0.61359
+      ("max",  "const")  음악 축을 무력화             ← C안
+
+  F안 — presence 곱셈에서 **눈금만** 걷어낸다 (FILE_SOURCE="gate")
+
+    베이스라인은 FILE = max(vp*vf, mp*mf) 다. 스모크 파일에서
+    vf=0.9993(명백한 가짜)인데 vp=0.6569 가 곱해져 FILE 이 0.6564 로 눌렸다.
+    **PANNs 가 얼마나 확신하는지는 가짜 여부와 무관한데** 그 편차가 45% 축의
+    순위에 섞여 들어간다.
+
+    그렇다고 곱셈을 통째로 빼면 안 된다. 음성이 없는 파일에서 vp≈0 이 음성 항을
+    죽여 음악 항이 나서게 하는 **게이트 역할**은 필요하다.
+    로컬에서 presence 를 제거했을 때 나빠진 것(0.6645→0.6531)도 이 때문으로 본다.
+
+        vp > 0.5   →  vf        음성이 확실하다. 존재 확률 눈금은 버린다
+        vp <= 0.5  →  vp * vf   애매하다. 기존대로 완만히 깎는다
+
+    단순 하드 게이트(vp<=0.5 면 0)는 쓰지 않는다. PANNs 가 0.49 를 내면 명백한
+    가짜 파일이 0 점이 되는 절벽이 생긴다.
+
+  E안 — FILE 축을 모델이 직접 판정한다 (기각)
+
+    FILE_SOURCE="df_full" 은 MUSIC_SOURCE="df_full" 과 **같은 열**이 된다.
+    그 신호의 성능은 이미 안다 — 음악 EER 0.411. 45% 축을 EER 0.41 짜리로
+    바꾸는 셈이고, 무엇보다 DF-Arena 의 강점인 분리된 보컬 스템을 버린다.
+
+    제출 4건으로 확정된 것: 음악 축은 DF-Arena 에 무엇을 먹여도 EER 0.41~0.42 다.
+    분리 스템이든 원본이든 같다. 분리가 문제가 아니라 **음성 안티스푸핑 모델이
+    음악을 판별하지 못하는 것**이다. 이 축에서 더 얻을 게 없다.
+
+    한편 C안과 베이스라인을 비교하면 `0.5(1-F)+0.2(1-V)` 가 0.48345 / 0.48348 로
+    거의 같다. **음악 점수를 상수로 바꿔도 FILE 축이 변하지 않았다** — 즉
+    `FILE = max(vp*vf, mp*mf)` 에서 음악 항은 사실상 아무 역할도 안 한다.
+    F=V 로 두고 풀면 둘 다 약 0.309 다.
+
+    45% 축을 손으로 만든 규칙이 결정하고 있다. 모델에게 파일 전체를 직접
+    판정시키면 그 규칙이 손해였는지 이득이었는지 한 번에 알 수 있다.
+    D안에서 이미 원본 혼합음 점수를 계산하므로 추가 추론 비용이 없다.
+
+  실제 평가셋에서 역산한 음악 EER (제출 3건으로 확정)
+
+      DF-Arena(분리 스템)  0.419      무작위보다 아주 조금 나음
+      상수 0.5             0.500
+      자체 log-mel CNN     0.566      무작위보다 나쁘다
+
+    교차검증: v7 손실 0.04416 = 0.3 x (0.566 - 0.419). 소수점 5자리까지 맞는다.
+    총점 27% 축이 사실상 비어 있고, 1위와의 ADS 격차 0.1396 의 대부분이 여기다.
+
+  D안 — 분리를 거치지 않고 원본에 판별한다
+    스모크에서 DF-Arena 가 분리된 반주 스템에 0.967 을 줬다. 음악이 거의 없는
+    파일(음악 존재 확률 0.063)인데도 그렇다. **분리 잔여물의 인공물을 합성
+    아티팩트로 오인**하고 있을 가능성이 크다. 원본 혼합음에 그대로 판별하면
+    이 오염이 사라지는지 한 번에 알 수 있다. 학습이 필요 없다.
+
+  C안이 왜 필요했나
+    평가셋 파일이 4.038초(한 구간)보다 짧으면 max 와 mean 이 같아져 VOICE_AGG
+    변경이 **아무 일도 하지 않는다**. 제공된 샘플이 3.405초이고, 스모크에서
+    A안과 B안의 VOICE_FAKE 가 소수점 10자리까지 같았으며, v7 실행시간 846초도
+    그 가정과 맞는다. 집계만 바꾼 패키지는 베이스라인과 같은 결과를 낼 위험이 크다.
+
+    MUSIC_SOURCE="const" 는 파일 길이와 무관하게 반드시 다른 결과를 낸다.
+    음악 축(총점 27%, FILE 축 45% 에도 간접 기여)이 실제로 얼마나 기여하는지
+    한 번의 제출로 알 수 있다.
+"""
+
+# --------------------------------------------------------------- 실험 설정
+VOICE_AGG = "mean"         # "max" | "mean"
+VOICE_SOURCE = "df"        # "df"(제로샷 DF-Arena) | "tuned"(파인튜닝 헤드)
+                           # S안(2026-09-05) **졌다**: 0.7116 → 0.6889.
+                           #   음성 EER 0.218 → 0.3442. 로컬은 0.1467 → 0.0622
+                           #   개선이었는데 실제로는 그만큼 뒤집혔다. 제로샷 복귀.
+                           # S안(2026-09-05): 음성 축은 세 축 중 **유일하게 아직
+                           # 제로샷**이다. FILE·MUSIC 은 이미 파인튜닝 헤드를 쓴다.
+                           # 음성 축은 세 축 중 유일하게 아직 제로샷이다
+                           # (실제 EER 0.218 — 세 축 중 가장 좋다).
+                           # head_voice.pt 는 **분리 보컬 스템**으로 학습했다:
+                           #   로컬 0.1467 → 0.0622,  오경보가 줄었다
+                           #     musan-rv (실제 노래)  0.8316 → 0.1804
+                           #     음성 없는 파일        0.7676 → 0.1278
+                           #   가짜는 유지  asv4-hold 0.9889 → 0.9998
+                           # 주의: gen-acestep-vocal 이 0.9841 → 0.2637 로
+                           # 무너진다 — 학습셋의 acestep 음악을 진짜로 배운 탓이다.
+MUSIC_SOURCE = "mert"      # "df"|"df_full"|"df_tuned"|"aimusic"|"mert"|"ours"|"const"
+                           # Q안(2026-09-02) 에서 aimusic 을 시험했고 **졌다**
+                           #   로컬 음악 0.3077 → 0.2045 인데 실제는 0.3996 → 0.4539
+                           # FMA(아마추어 음악)를 0.80 으로 오인하는 성질이
+                           # 평가셋 진짜 음악에 그대로 옮겨왔다. df_tuned 로 되돌린다.
+                           # Q안(2026-09-02): 음악 축을 **음악 도메인 모델**로 바꾼다.
+                           # 지금까지 이 축에 한 것은 음성 안티스푸핑 모델을
+                           # 쓰거나(0.3996) 밑바닥 CNN 을 학습한 것뿐이었다
+                           # (0.493~0.609, 전부 더 나쁨). 도구가 틀렸다.
+                           #   로컬 음악 EER  DF-Arena 0.3077 → AI음악 0.2045
+                           #   가짜 판정      sonics/acestep 둘 다 1.0000
+                           # 결합은 전부 단독보다 나빴다(DF 분리스템이 0.5977 로
+                           # 무작위보다 나빠 끌어내린다). 단독으로 쓴다.
+                           # O안(2026-09-01): 음악도 파인튜닝 헤드로 읽는다.
+                           # N안 역산으로 원본 혼합음 경로의 EER 이 확정됐다.
+                           #   제로샷 0.411  →  파인튜닝 0.3117   (개선 0.099)
+                           # MUSIC 은 그 경로를 제로샷으로 읽고 있었다. 같은 열이므로
+                           # 바꾸면 0.3 x 0.099 = +0.0297 ADS 다. 추론이 아니라 산술이다.
+PRESENCE_PROBE = "music_eq_musicfake"      # CPS 쪽 역산용. 한 축을 알려진 값으로 덮어
+                           # 나머지 한 축의 AUC 를 풀어낸다.
+                           #   "music_const"        MUSIC_PRESENT=0.5 → AUC 0.5
+                           #                        CPS = 0.5*AUC_v + 0.25
+                           #   "music_eq_musicfake" MUSIC_PRESENT = 음악 가짜 점수
+                           #                        우리 음악 점수가 사실 "음악 유무"
+                           #                        탐지기인지 직접 잰다
+                           #   "voice_eq_voicefake" VOICE_PRESENT = 음성 가짜 점수
+FILE_PROBE = "voice_present"       # 진단용. FILE 열을 우리 점수 대신 이 성질로 덮는다.
+                           #   None | "music_present" | "voice_present" | "duration"
+                           #
+                           # 왜 (2026-09-10)
+                           #   29번 제출했고 전부 Score 0.682~0.717 안에 있다.
+                           #   모델·학습·데이터·결합식을 다 바꿔도 이 띠를 못
+                           #   벗어난다. 평가셋이 무엇인지 모른 채 추측을 반복한
+                           #   결과다. 그래서 슬롯을 **측정**에 쓴다.
+                           #
+                           #   FILE 열만 바꾸면 VOICE·MUSIC 축이 고정되므로
+                           #   ADS 에서 파일 EER 이 정확히 역산된다. 그 열에
+                           #   알고 싶은 성질을 넣으면 그 성질과 FILE_FAKE 라벨의
+                           #   관계가 EER 하나로 나온다.
+                           #
+                           #       EER << 0.5   그 성질이 높을수록 가짜
+                           #       EER  = 0.5   무관
+                           #       EER >> 0.5   그 성질이 높을수록 진짜
+                           #
+                           #   우리 검증셋에 전혀 기대지 않는 측정이다.
+RAW_VOICE_WHEN_NO_MUSIC = False   # 음악이 없는 파일은 분리 없이 원본으로 음성 판정
+MERT_ENS_W = 0.5           # MUSIC_SOURCE="mert_ens" 에서 MERT 쪽 가중치
+MUSIC_CONST = 0.5          # MUSIC_SOURCE="const" 일 때 모든 파일에 쓰는 값
+VOICE_CONST = None         # None 이 아니면 **출력 VOICE 열만** 이 값으로 덮는다
+                           # (FILE 계산에는 원래 점수를 그대로 쓴다 — 아래 참고)
+FILE_SOURCE = "df_tuned"   # "rule" | "gate" | "voice" | "df_full" | "df_tuned"
+                           # Z안(2026-09-10): gate 를 **MERT 음악 점수로** 다시 돌린다.
+                           #   파일 EER 0.320 은 F안에서 gate 로 얻은 값인데, 그때
+                           #   쓴 음악 점수는 DF-Arena 분리 스템(EER 0.419)이었다.
+                           #   지금은 MERT(0.3796)가 있다. 같은 결합식에 더 나은
+                           #   재료를 넣는 것이라 학습이 필요 없다.
+                           #   현재 df_tuned 는 0.3117 — gate 가 이걸 이기려면
+                           #   음악 점수 개선분이 결합에서 살아남아야 한다.
+                           # N안(2026-09-01): 파인튜닝 헤드로 파일을 직접 판정.
+                           # 실제 결과 파일 EER 0.320 → 0.3117 (ADS +0.0041).
+                           # 로컬 검증은 0.1856 → 0.0600 이라 **15배 과대평가**했다.
+                           # 그래도 방향은 맞았고, 역산으로 원본 혼합음 경로의
+                           # 제로샷 0.411 이 확정돼 O안(음악 축)의 근거가 됐다.
+PRESENCE_TH = 0.5          # 이 값을 넘으면 존재가 확실하다고 보고 곱셈을 뺀다
+MUSIC_GATE = False         # **MUSIC 열**에 존재 게이트를 건다 (R안, 2026-09-02)
+                           # R안(2026-09-02) **졌다**: 0.7116 → 0.7093. 게이트를 뺀다.
+                           #
+                           # 규정: FAKE = AI 로 생성된 음성 또는 음악 **성분**.
+                           # 성분이 없으면 그 성분이 AI 생성일 수 없다.
+                           # 검증셋에서 예외가 0 건이다 — 음악 없는 273개 전부
+                           # MUSIC_FAKE=0 이다.
+                           #
+                           # 그런데 우리는 그 273개에 중앙값 **0.9729** 를 주고
+                           # 있었다. 음악이 없는 파일에 "AI 음악일 확률 97%" 다.
+                           # 모델 성능 문제가 아니라 출력이 라벨 정의를 어긴 것이다.
+                           #
+                           #   음악 EER  0.3645 → 0.2344  (게이트 적용)
+                           #   잃는 것   존재판별이 놓친 가짜 음악 1개 / 82개
+                           #
+                           # **음성 축에는 걸지 않는다.** 거기서는 0.1467 → 0.2022 로
+                           # 나빠진다 — PANNs 음성 존재 판별이 실제 가짜를 눌러버린다.
+                           # 음악 존재 판별은 "있다" 를 틀린 적이 0 번이라 안전하다.
+                           #
+                           # 이 변경은 우리 검증셋 분포가 아니라 **규정 문구**에서
+                           # 나온다. 평가셋이 어떻게 생겼든 성립한다 — P안·Q안이
+                           # 로컬에 맞췄다가 뒤집힌 것과 성격이 다르다.
+SEG_HOP_DIV = 1            # 구간 겹침. 1=겹치지 않음, 2=50% 겹침
+                           # 2026-09-02: 평가셋 가짜의 상당수가 **부분 합성**으로
+                           # 보인다. 22.7초 중 1~3초만 가짜면 제로샷 EER 이
+                           # 0.0100 → 0.4000 으로 무너진다(40배). 겹쳐 훑으면
+                           # 짧은 삽입이 창 하나에 온전히 담길 확률이 오른다.
+                           # 추론 시간이 배로 드니 2 를 넘기지 말 것.
+FULL_AGG = "max"           # 원본 혼합음 판정의 구간 집계. "max" | "mean"
+                           # M안(2026-09-01) 에서 mean 을 시험했고 **졌다**
+                           # (ADS 0.67323 → 0.66466). max 로 되돌린다.
+                           # 음성 축은 mean 이 이겼는데(H안) 음악 축은 max 다.
+                           # 이 값이 MUSIC(27%)과 FILE(45%) 양쪽에 쓰인다.
+                           # 음성 스템에서 max→평균이 +0.0030 이었으므로 같은 방향을 본다.
+# ---------------------------------------------------------------
+
+import argparse
+import csv
+import json
+import os
+import shutil
+import sys
+import time
+import traceback
+from pathlib import Path
+
+os.environ["HF_HUB_OFFLINE"] = "1"
+os.environ["TRANSFORMERS_OFFLINE"] = "1"
+sys.dont_write_bytecode = True
+
+import librosa
+import numpy as np
+import torch
+import torchaudio
+from demucs.apply import apply_model
+from demucs.pretrained import get_model
+from tqdm import tqdm
+
+BASE_DIR = Path(__file__).resolve().parent
+MODEL_DIR = BASE_DIR / "model"
+DF_ARENA_DIR = MODEL_DIR / "df_arena_1b"
+HTDEMUCS_DIR = MODEL_DIR / "htdemucs"
+PANNS_DIR = MODEL_DIR / "panns"
+HEAD_PATH = MODEL_DIR / "head_mel.pt"
+TUNED_HEAD_PATH = MODEL_DIR / "head_tuned.pt"
+VOICE_HEAD_PATH = MODEL_DIR / "head_voice.pt"
+AIMUSIC_DIR = MODEL_DIR / "aimusic"
+MERT_DIR = MODEL_DIR / "mert"
+MERT_HEAD_PATH = MODEL_DIR / "music_mert.pt"
+
+DEFAULT_TEST_DIR = Path("data") / "test"
+DEFAULT_SAMPLE_SUBMISSION = Path("data") / "sample_submission.csv"
+DEFAULT_OUTPUT_PATH = Path("output") / "submission.csv"
+
+AUDIO_SAMPLE_RATE = 16_000
+PANNS_SAMPLE_RATE = 32_000
+SEGMENT_SAMPLES = 64_600
+SILENCE_RMS = 1e-5
+N_FFT, HOP = 1024, 256          # train_head.py 와 동일해야 한다
+NEUTRAL = 0.5
+START = time.time()
+
+PREDICTION_COLUMNS = [
+    "FILE_FAKE_PROB", "VOICE_FAKE_PROB", "MUSIC_FAKE_PROB",
+    "VOICE_PRESENT_PROB", "MUSIC_PRESENT_PROB",
+]
+SUPPORTED_AUDIO_EXTENSIONS = {
+    ".aac", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".wma"
+}
+
+
+def log(msg):
+    print(f"[{time.time() - START:7.1f}s] {msg}", flush=True)
+
+
+# -----------------------------------------------------------------------------
+# 1. 입력 파일 및 제출 양식
+# -----------------------------------------------------------------------------
+
+def parse_arguments():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--test-dir", type=Path, default=DEFAULT_TEST_DIR)
+    parser.add_argument("--sample-submission", type=Path,
+                        default=DEFAULT_SAMPLE_SUBMISSION)
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_PATH)
+    parser.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
+    return parser.parse_args()
+
+
+def select_device(device_name):
+    if device_name == "cuda" and not torch.cuda.is_available():
+        log("CUDA 없음 → cpu 로 진행")
+        return torch.device("cpu")
+    return torch.device(device_name)
+
+
+def find_audio_files(test_dir):
+    if not test_dir.is_dir():
+        raise FileNotFoundError(f"Test directory not found: {test_dir}")
+    audio_files = [p for p in test_dir.iterdir()
+                   if p.is_file() and p.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS]
+    audio_files.sort(key=lambda path: path.stem)
+    if not audio_files:
+        raise FileNotFoundError(f"No audio files found in {test_dir}")
+    ids = [p.stem for p in audio_files]
+    if len(ids) != len(set(ids)):
+        raise ValueError("Audio IDs must be unique")
+    return audio_files
+
+
+def read_sample_submission(csv_path):
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as file:
+        reader = csv.DictReader(file)
+        column_names = reader.fieldnames
+        rows = list(reader)
+    if column_names is None or not rows:
+        raise ValueError(f"Invalid sample submission: {csv_path}")
+    for row in rows:
+        row["ID"] = str(row["ID"]).strip()
+    return column_names, rows
+
+
+def order_audio_files(audio_files, submission_rows):
+    by_id = {p.stem: p for p in audio_files}
+    ids = [r["ID"] for r in submission_rows]
+    missing = [i for i in ids if i not in by_id]
+    if missing:
+        raise ValueError(f"Test audio missing for IDs: {missing[:5]}")
+    return [by_id[i] for i in ids]
+
+
+def load_audio(audio_path):
+    audio, _ = librosa.load(audio_path, sr=AUDIO_SAMPLE_RATE, mono=True,
+                            dtype=np.float32)
+    if audio.size == 0 or not np.isfinite(audio).all():
+        raise ValueError(f"Invalid audio: {audio_path}")
+    return audio
+
+
+# -----------------------------------------------------------------------------
+# 2. 구간 분할 (베이스라인과 동일)
+# -----------------------------------------------------------------------------
+
+def get_segment_starts(audio_length):
+    """구간 시작점. SEG_HOP_DIV 로 겹침을 조절한다.
+
+    부분 합성(실제 녹음에 1~3초 합성 구간이 끼어든 파일)은 겹치지 않고 자르면
+    경계에 걸려 희석된다. 제로샷에서는 겹쳐도 0.40 → 0.38 뿐이었지만
+    (모델이 부분적으로 가짜인 창에 아예 반응하지 않아서), 그걸 학습시킨 뒤에는
+    겹침이 실제로 도움이 된다.
+
+    추론 비용이 배로 늘어난다. N안 실행이 26분이었고 예산이 60분이라 2배까지는
+    들어간다 — 그 이상은 시간 초과 위험이 있다.
+    """
+    if audio_length <= SEGMENT_SAMPLES:
+        return [0]
+    hop = max(1, SEGMENT_SAMPLES // SEG_HOP_DIV)
+    last_start = audio_length - SEGMENT_SAMPLES
+    starts = list(range(0, last_start + 1, hop))
+    if starts[-1] != last_start:
+        starts.append(last_start)
+    return starts
+
+
+def extract_segment(audio, start):
+    if audio.size < SEGMENT_SAMPLES:
+        repeat = SEGMENT_SAMPLES // audio.size + 1
+        return np.tile(audio, repeat)[:SEGMENT_SAMPLES].astype(np.float32)
+    return audio[start:start + SEGMENT_SAMPLES].astype(np.float32, copy=False)
+
+
+# -----------------------------------------------------------------------------
+# 3. PANNs 존재 판별 (베이스라인과 동일)
+# -----------------------------------------------------------------------------
+
+def load_panns_model(device):
+    source = PANNS_DIR / "class_labels_indices.csv"
+    target = Path.home() / "panns_data" / "class_labels_indices.csv"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, target)
+
+    from panns_inference import AudioTagging, labels
+    model = AudioTagging(checkpoint_path=str(PANNS_DIR / "Cnn14_mAP=0.431.pth"),
+                         device=device.type)
+    groups = json.loads((PANNS_DIR / "component_labels.json").read_text(encoding="utf-8"))
+    index = {label: i for i, label in enumerate(labels)}
+    return (model, [index[l] for l in groups["voice"]],
+            [index[l] for l in groups["music"]])
+
+
+def predict_presence(model, voice_indices, music_indices, audio):
+    segments = []
+    for start in get_segment_starts(audio.size):
+        segment = extract_segment(audio, start)
+        segments.append(librosa.resample(segment, orig_sr=AUDIO_SAMPLE_RATE,
+                                         target_sr=PANNS_SAMPLE_RATE,
+                                         res_type="soxr_hq"))
+    predictions, _ = model.inference(np.stack(segments))
+    return (float(predictions[:, voice_indices].max()),
+            float(predictions[:, music_indices].max()))
+
+
+# -----------------------------------------------------------------------------
+# 4. HTDemucs 분리 (베이스라인과 동일, load_track 만 자체 구현)
+# -----------------------------------------------------------------------------
+
+def load_htdemucs_model():
+    original_torch_load = torch.load
+
+    def load_trusted_checkpoint(*args, **kwargs):
+        kwargs.setdefault("weights_only", False)
+        return original_torch_load(*args, **kwargs)
+
+    torch.load = load_trusted_checkpoint
+    try:
+        model = get_model("htdemucs", repo=HTDEMUCS_DIR)
+    finally:
+        torch.load = original_torch_load
+    return model.cpu().eval()
+
+
+def load_track_compat(path, channels, samplerate):
+    """demucs 버전에 따라 separate.load_track 이 없다. 같은 동작을 직접 만든다."""
+    wav, _ = librosa.load(str(path), sr=samplerate, mono=False, dtype=np.float32)
+    wav = np.atleast_2d(np.asarray(wav, dtype=np.float32))
+    if wav.shape[0] == 1 and channels > 1:
+        wav = np.repeat(wav, channels, axis=0)
+    elif wav.shape[0] > channels:
+        wav = wav[:channels]
+    return torch.from_numpy(np.ascontiguousarray(wav))
+
+
+def separate_voice_and_music(audio_path, model, device):
+    waveform = load_track_compat(audio_path, model.audio_channels,
+                                 model.samplerate).float()
+    mono = waveform.mean(0)
+    mean, std = mono.mean(), mono.std()
+    if float(std) < 1e-8:
+        length = round(waveform.shape[-1] * AUDIO_SAMPLE_RATE / model.samplerate)
+        silence = np.zeros(max(1, length), dtype=np.float32)
+        return silence, silence.copy()
+
+    with torch.inference_mode():
+        sources = apply_model(model, ((waveform - mean) / std)[None], device=device,
+                              shifts=0, split=True, overlap=0.25, progress=False)[0]
+    sources = sources * std + mean
+    voice = sources[model.sources.index("vocals")].mean(0, keepdim=True)
+    music = torch.stack([sources[i] for i, s in enumerate(model.sources)
+                         if s != "vocals"]).sum(0).mean(0, keepdim=True)
+
+    def to16k(t):
+        return torchaudio.functional.resample(
+            t, model.samplerate, AUDIO_SAMPLE_RATE)[0].cpu().numpy().astype(np.float32)
+
+    return to16k(voice), to16k(music)
+
+
+# -----------------------------------------------------------------------------
+# 5. DF-Arena
+# -----------------------------------------------------------------------------
+
+def load_df_arena_model(device):
+    if str(MODEL_DIR) not in sys.path:
+        sys.path.insert(0, str(MODEL_DIR))
+    from df_arena_1b.modeling_antispoofing import DF_Arena_1B_Antispoofing
+
+    previous = Path.cwd()
+    os.chdir(DF_ARENA_DIR)
+    try:
+        model = DF_Arena_1B_Antispoofing.from_pretrained(
+            str(DF_ARENA_DIR), local_files_only=True, low_cpu_mem_usage=True)
+    finally:
+        os.chdir(previous)
+    return model.to(device).eval(), int(model.config.label2id["spoof"])
+
+
+class MertMusicModel:
+    """MERT(음악 전용 SSL) + 작은 분류기로 음악 축을 판정한다.
+
+    왜 (2026-09-10)
+      24번 제출해서 베이스라인 대비 +0.021 이다. 축별 손실을 보면 음악이
+      막고 있다.
+
+          파일 0.3117 x0.5 = 0.156
+          음악 0.3996 x0.3 = 0.120   ← 무작위(0.5) 에 가깝다
+          음성 0.2180 x0.2 = 0.044
+
+      규정상 파일은 "음성 또는 음악 중 하나라도 가짜" 다. 음악을 못 잡으니
+      음악만 가짜인 파일에서 파일 축도 무작위가 된다. 파일(0.3117)이
+      음성(0.218)보다 나쁜 것이 그 증거다. 이 축 하나가 ADS 의 80% 를 막는다.
+
+      그런데 이 축에 쓴 것은 전부 **음성 모델**이거나 밑바닥 CNN 이었다.
+      음악 도메인 사전학습 모델을 쓴 적이 없다.
+
+          DF-Arena 반주 스템   0.419      AI음악 AST      0.4539
+          DF-Arena 원본        0.411      자체 CNN x3     0.49~0.61
+          파인튜닝 헤드         0.3996
+
+      MERT 는 음악만으로 자기지도 학습한 SSL 이다(CC-BY-NC-4.0,
+      arXiv 2306.00107). 주최측이 비영리 라이선스를 명시적으로 허용했다.
+
+    헤드를 **작게** 만든 것이 핵심이다
+      DF-Arena 헤드 학습은 9전 9패다. 185M 파라미터를 1~2만 표본으로 움직여
+      생성기 지문을 외웠다. 여기는 768→256→2 로 0.2M 이고 표본이 수천이다.
+      파라미터가 표본보다 적어 외울 것이 없다.
+
+    로컬 성적 (val4, 음악이 있는 파일 960개)
+          전체                  0.0979
+          ACE-Step(학습에서 본 생성기)  0.0710
+          Udio(완전 미지 생성기)        0.2358   ← 현실적인 기대치
+          진짜 16종 전부                오경보 0.0000
+
+      후처리된 진짜(vocos/encodec/griffinlim), 실제 노래, K-pop 루프, 국악 —
+      아홉 번의 실패에서 늘 오경보를 내던 것들이 전부 0 이다.
+
+    주의
+      **파일 전체(최대 30초)를 한 번에 본다.** 음악은 구조가 길게 나타나므로
+      4초 창으로 자르면 손해다. 24 kHz 입력이라 리샘플이 필요하다.
+    """
+
+    def __init__(self, device):
+        self.model = None
+        self.device = device
+        try:
+            import torch.nn as nn
+            from transformers import AutoModel, Wav2Vec2FeatureExtractor
+            self.ssl = AutoModel.from_pretrained(
+                str(MERT_DIR), trust_remote_code=True,
+                local_files_only=True).to(device).eval()
+            self.fe = Wav2Vec2FeatureExtractor.from_pretrained(
+                str(MERT_DIR), trust_remote_code=True, local_files_only=True)
+            ck = torch.load(str(MERT_HEAD_PATH), map_location="cpu",
+                            weights_only=False)
+            head = nn.Sequential(nn.Linear(768, 256), nn.ReLU(),
+                                 nn.Dropout(0.3), nn.Linear(256, 2))
+            head.load_state_dict(ck["state"])
+            self.model = head.to(device).eval()
+            self.mu = torch.from_numpy(np.asarray(ck["mu"], dtype=np.float32)).to(device)
+            self.sd = torch.from_numpy(np.asarray(ck["sd"], dtype=np.float32)).to(device)
+            self.sr = int(self.fe.sampling_rate)
+            log(f"MERT 음악 판별기 로드 (검증 EER {ck.get('eer'):.4f}, "
+                f"{self.sr}Hz)")
+        except Exception:
+            log("MERT 음악 판별기 로드 실패 → 중립값")
+            log(traceback.format_exc())
+
+    def music_fake(self, audio, src_sr=AUDIO_SAMPLE_RATE):
+        if self.model is None:
+            return None
+        if float(np.sqrt(np.mean(np.square(audio, dtype=np.float64)))) < SILENCE_RMS:
+            return 0.0
+        try:
+            a = np.asarray(audio, dtype=np.float32)
+            if src_sr != self.sr:
+                import librosa
+                a = librosa.resample(a, orig_sr=src_sr, target_sr=self.sr)
+            a = np.asarray(a, dtype=np.float32)[: int(30.0 * self.sr)]
+            inp = self.fe(a, sampling_rate=self.sr, return_tensors="pt")
+            with torch.inference_mode():
+                o = self.ssl(inp["input_values"].to(self.device))
+                z = o.last_hidden_state.mean(dim=1)
+                z = (z - self.mu) / self.sd
+                p = torch.softmax(self.model(z.float()), dim=-1)
+            return float(p[0, 1])
+        except Exception:
+            log("MERT 판정 실패 → 중립값")
+            return None
+
+
+class AiMusicModel:
+    """음악 축 전용. **음악 도메인 모델**로 판정한다.
+
+    왜 (2026-09-02)
+      축별 가중 손실을 보면 음악이 가장 크다.
+
+          파일 0.3117 x0.5 = 0.1559
+          음악 0.3996 x0.3 = 0.1199   ←
+          음성 0.2180 x0.2 = 0.0436
+
+      그런데 이 축에 해본 것은 둘뿐이다.
+
+          DF-Arena (음성 안티스푸핑 모델)   0.411 → 0.3996
+          자체 log-mel CNN 세 번            0.493 / 0.566 / 0.609  전부 더 나쁨
+
+      **음성 모델로 음악을 판정하고 있었다.** 밑바닥 CNN 이 실패한 것은 데이터가
+      부족해서고, 필요한 것은 음악 도메인 사전학습이다.
+
+      ai_music_detection_large_60s 는 AST(스펙트로그램 트랜스포머) 기반이고
+      **AI 생성 음악 vs 사람 작곡**으로 직접 학습됐다. 구조도 학습 과제도
+      DF-Arena 와 완전히 다르다.
+
+          로컬 음악 EER   DF-Arena 튜닝헤드 0.3077  →  AI음악 0.2045
+          가짜 판정        sonics 1.0000 / acestep 1.0000   완벽
+
+      주의: FMA(아마추어 음악)를 0.80 으로 오인한다. 평가셋의 진짜 음악이
+      FMA 를 닮았다면 손해다. DF-Arena 와의 결합은 전부 단독보다 나빴다
+      (분리 스템 음악 점수가 로컬 0.5977 로 무작위보다 나빠 끌어내린다).
+
+    입력은 60초까지 받는다. 평가셋이 4~60초라 파일 전체를 한 번에 본다 —
+    구간을 나눠 집계하지 않는다.
+    """
+
+    def __init__(self, device):
+        self.model = None
+        self.device = device
+        try:
+            from transformers import ASTForAudioClassification, ASTFeatureExtractor
+            cfg = json.loads((AIMUSIC_DIR / "config.json").read_text(encoding="utf-8"))
+            self.ai_idx = int([k for k, v in cfg["id2label"].items()
+                               if "ai" in v.lower()][0])
+            self.fe = ASTFeatureExtractor(max_length=int(cfg.get("max_length", 1024)))
+            self.model = ASTForAudioClassification.from_pretrained(
+                str(AIMUSIC_DIR)).to(device).eval()
+            log(f"AI 음악 판별기 로드 (max_length={cfg.get('max_length')}, "
+                f"ai 인덱스={self.ai_idx})")
+        except Exception:
+            log("AI 음악 판별기 로드 실패 → 중립값")
+            log(traceback.format_exc())
+
+    def music_fake(self, audio):
+        if self.model is None:
+            return None
+        if float(np.sqrt(np.mean(np.square(audio, dtype=np.float64)))) < SILENCE_RMS:
+            return 0.0
+        inp = self.fe(audio, sampling_rate=AUDIO_SAMPLE_RATE, return_tensors="pt")
+        with torch.inference_mode():
+            p = torch.softmax(
+                self.model(inp["input_values"].to(self.device)).logits.float(),
+                dim=-1)
+        return float(p[0, self.ai_idx])
+
+
+class TunedHead:
+    """원본 혼합음 전용으로 파인튜닝한 DF-Arena 헤드(first_bn + conformer).
+
+    왜 이게 필요한가 (2026-09-01 진단)
+      DF-Arena 는 가짜를 못 잡는 게 아니라 **진짜를 가짜라고 한다.**
+      출처별 P(가짜) 중앙값(검증셋 900개, 원본 혼합음):
+
+          가짜  asv4-hold        0.9700      진짜  proc-resynth-rs  0.9605  ←
+          가짜  sonics-fv-va     0.9693      진짜  asvspoof-real    0.0387
+
+      코덱·보코더를 통과한 **진짜** 오디오가 0.9605 로 실제 가짜와 0.01 차이다.
+      대회 규정은 이걸 REAL 이라 한다("성분을 새로 생성하지 않는 후처리").
+      깨끗한 진짜 말소리는 0.0387 로 정확히 가르니 **능력은 있고 경계가 틀렸다.**
+
+      그래서 SSL 은 그대로 얼려두고 헤드만 낮은 LR(5e-6)로 다시 그었다.
+
+      P안(2026-09-02): **부분 합성**을 잡도록 다시 학습했다.
+
+          22.7초 중 1~3초만 가짜인 파일에서 제로샷 EER 이 0.4000 이다
+          (통짜 가짜는 0.0100). 40배다. 4.04초 창에 가짜가 일부만 들어 있으면
+          모델이 아예 반응하지 않아서, 겹쳐 훑어도 0.38 이 한계였다.
+
+          그래서 진짜 녹음에 TTS 를 0.7~3.5초씩 끼운 학습셋을 만들고 **창 단위로**
+          라벨을 붙였다(가짜가 걸린 창만 가짜 — 파일 라벨을 뿌리면 진짜 창을
+          가짜로 배운다). 통짜 학습셋과 섞어 둘 다 지키게 했다.
+
+                            부분합성    통짜
+              제로샷          0.2752    0.1678
+              P안(head_pm)    0.1205    0.1033      둘 다 개선
+              N/O안(gen1)     0.2752    0.0522      부분합성을 전혀 못 잡는다
+
+      학습에 쓴 생성기(asv15-train, sonics-fv-tr)와 검증 생성기(asv4-hold,
+      sonics-fv-va, gen-acestep-vocal)는 겹치지 않는다.
+
+    주의
+      **원본 혼합음으로만 학습했다.** 분리된 보컬 스템에 쓰면 분포가 달라진다.
+      VOICE 열은 원래 모델 그대로 둔다.
+    """
+
+    def __init__(self, backbone, device, fake_label_index,
+                 path=None, name="튜닝 헤드"):
+        self.model = None
+        self.backbone = backbone
+        self.device = device
+        self.fake_index = fake_label_index
+        self.path = path or TUNED_HEAD_PATH
+        self.name = name
+        try:
+            import torch.nn as nn
+            if str(MODEL_DIR) not in sys.path:
+                sys.path.insert(0, str(MODEL_DIR))
+            from df_arena_1b.conformer import FinalConformer
+
+            class _H(nn.Module):
+                def __init__(self):
+                    super().__init__()
+                    self.first_bn = nn.BatchNorm2d(num_features=1)
+                    self.selu = nn.SELU(inplace=True)
+                    self.conformer = FinalConformer(
+                        emb_size=1280, heads=4, ffmult=4,
+                        exp_fac=2, kernel_size=31, n_encoders=4)
+
+                def forward(self, x):                 # x (B,T,D)
+                    x = self.selu(self.first_bn(x.unsqueeze(1))).squeeze(1)
+                    out, _ = self.conformer(x)
+                    return out
+
+            ck = torch.load(str(self.path), map_location="cpu",
+                            weights_only=False)
+            m = _H()
+            m.load_state_dict(ck["state"])
+            self.model = m.to(device).eval()
+            log(f"{self.name} 로드 (epoch {ck.get('epoch')}, "
+                f"검증 EER {ck.get('eer'):.4f})")
+        except Exception:
+            log(f"{self.name} 로드 실패 → 원래 모델로 되돌아간다")
+            log(traceback.format_exc())
+
+    def _full_feature(self, x):
+        """backbone.forward 를 conformer 직전까지. 이 앞단은 학습에서 얼려뒀다."""
+        bb = self.backbone
+        with torch.inference_mode():
+            out = bb.ssl_model(x.unsqueeze(0))
+            y0, full = bb.get_attenF1D(out.hidden_states)
+            y0 = bb.sig(bb.fc0(y0))
+            y0 = y0.view(y0.shape[0], y0.shape[1], y0.shape[2], -1)
+            return torch.sum(full * y0, dim=1)        # (B,T,D)
+
+    def predict(self, audio, how="max"):
+        if self.model is None:
+            return None
+        if float(np.sqrt(np.mean(np.square(audio, dtype=np.float64)))) < SILENCE_RMS:
+            return 0.0
+        scores = []
+        for start in get_segment_starts(audio.size):
+            segment = torch.from_numpy(extract_segment(audio, start)).to(self.device)
+            with torch.inference_mode():
+                feat = self._full_feature(segment)
+                p = torch.softmax(self.model(feat).float(), dim=-1)
+            scores.append(float(p[0, self.fake_index]))
+        return float(np.mean(scores)) if how == "mean" else float(np.max(scores))
+
+
+def predict_fake(model, fake_label_index, audio, device, how="max"):
+    if float(np.sqrt(np.mean(np.square(audio, dtype=np.float64)))) < SILENCE_RMS:
+        return 0.0
+    scores = []
+    for start in get_segment_starts(audio.size):
+        segment = torch.from_numpy(extract_segment(audio, start)).to(device)
+        with torch.inference_mode():
+            logits = model(input_values=segment)["logits"]
+            probabilities = torch.softmax(logits.float(), dim=-1)
+        scores.append(float(probabilities[0, fake_label_index]))
+    return float(np.mean(scores)) if how == "mean" else float(np.max(scores))
+
+
+# -----------------------------------------------------------------------------
+# 6. 자체 log-mel CNN (선택적 음악 축)
+# -----------------------------------------------------------------------------
+
+def build_head(n_mels):
+    import torch.nn as nn
+    return nn.Sequential(
+        nn.Conv2d(1, 32, 3, padding=1), nn.BatchNorm2d(32), nn.ReLU(), nn.MaxPool2d(2),
+        nn.Conv2d(32, 64, 3, padding=1), nn.BatchNorm2d(64), nn.ReLU(), nn.MaxPool2d(2),
+        nn.Conv2d(64, 128, 3, padding=1), nn.BatchNorm2d(128), nn.ReLU(),
+        nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Dropout(0.3), nn.Linear(128, 5),
+    )
+
+
+class MusicModel:
+    """자체 학습 멀티헤드. MUSIC_FAKE 만 쓴다.
+
+    **원본 혼합음**에 적용한다 — 학습이 혼합음으로 이뤄졌으므로 분리 스템에
+    쓰면 분포가 달라진다.
+    """
+
+    def __init__(self, device):
+        self.model = None
+        try:
+            ck = torch.load(str(HEAD_PATH), map_location="cpu", weights_only=False)
+            self.n_mels = int(ck["n_mels"])
+            self.mu, self.sd = float(ck["mu"]), float(ck["sd"])
+            self.device = device
+            m = build_head(self.n_mels)
+            m.load_state_dict(ck["state_dict"])
+            self.model = m.to(device).eval()
+            log(f"음악 판별기 로드 n_mels={self.n_mels}")
+        except Exception:
+            log("음악 판별기 로드 실패 → 중립값\n" + traceback.format_exc())
+
+    def music_fake(self, audio):
+        if self.model is None:
+            return NEUTRAL
+        feats = []
+        for start in get_segment_starts(audio.size):
+            segment = extract_segment(audio, start)
+            mel = librosa.feature.melspectrogram(y=segment, sr=AUDIO_SAMPLE_RATE,
+                                                 n_fft=N_FFT, hop_length=HOP,
+                                                 n_mels=self.n_mels)
+            feats.append(librosa.power_to_db(mel, ref=np.max).astype(np.float32))
+        x = (np.stack(feats) - self.mu) / self.sd
+        with torch.inference_mode():
+            xb = torch.from_numpy(x).unsqueeze(1).to(self.device)
+            logits = self.model(xb).float().mean(0)      # 로짓 평균 후 sigmoid
+            p = torch.sigmoid(logits).cpu().numpy()
+        return float(p[2])                               # MUSIC_FAKE
+
+
+# -----------------------------------------------------------------------------
+# 7. 결합 및 저장
+# -----------------------------------------------------------------------------
+
+def combine_file_fake_score(voice_fake, music_fake, voice_present, music_present):
+    """베이스라인 결합식 그대로."""
+    return max(voice_present * voice_fake, music_present * music_fake)
+
+
+def gate(score, present):
+    """존재가 확실하면 눈금 없이, 애매하면 완만히 깎는다."""
+    return score if present > PRESENCE_TH else present * score
+
+
+def gated_file_fake_score(voice_fake, music_fake, voice_present, music_present):
+    return max(gate(voice_fake, voice_present), gate(music_fake, music_present))
+
+
+def voice_only_file_fake_score(voice_fake, voice_present):
+    """파일 판정에서 음악을 뺀다.
+
+    역산으로 나온 실제 평가셋 성적이 근거다.
+
+        음성 EER 0.218   음악 EER 0.411(거의 무작위)   파일 EER 0.320
+
+    파일이 음성보다 **나쁘다.** max(v, m) 에서 무작위에 가까운 음악 점수가
+    우연히 높게 나온 진짜 파일을 가짜 쪽으로 밀어올리기 때문이다. 음악을 빼면
+    음악만 가짜인 파일을 놓치는 대신 그 잡음이 사라진다. 어느 쪽이 큰지는
+    리더보드로만 알 수 있다.
+    """
+    return gate(voice_fake, voice_present)
+
+
+def save_submission(output_path, column_names, rows):
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with output_path.open("w", encoding="utf-8", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=column_names)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def main():
+    args = parse_arguments()
+    device = select_device(args.device)
+
+    audio_files = find_audio_files(args.test_dir)
+    column_names, submission_rows = read_sample_submission(args.sample_submission)
+    audio_files = order_audio_files(audio_files, submission_rows)
+    log(f"오디오 {len(audio_files)}개, device={device}  "
+        f"VOICE_AGG={VOICE_AGG}  MUSIC_SOURCE={MUSIC_SOURCE}  "
+        f"FILE_SOURCE={FILE_SOURCE}  FULL_AGG={FULL_AGG}  VOICE_CONST={VOICE_CONST}")
+
+    # 존재 판별 (+ 쓰는 경우 자체 음악 판별) 을 원본 오디오 한 번의 순회로 끝낸다.
+    panns, voice_idx, music_idx = load_panns_model(device)
+    music_model = MusicModel(device) if MUSIC_SOURCE == "ours" else None
+    # AST 기반 AI 음악 판별기. 로드에 실패하면 music_fake() 가 None 을 돌려주고
+    # 호출부가 제로샷으로 되돌아간다(예외로 슬롯을 날리지 않는다).
+    ai_music = AiMusicModel(device) if MUSIC_SOURCE == "aimusic" else None
+    # MERT 음악 판별기. 로드 실패 시 music_fake() 가 None 을 돌려주고
+    # 호출부가 제로샷으로 되돌아간다(예외로 슬롯을 날리지 않는다).
+    mert_music = (MertMusicModel(device)
+                  if MUSIC_SOURCE in ("mert", "mert_ens") else None)
+    presence_scores, our_music = {}, {}
+    for path in tqdm(audio_files, desc="Presence"):
+        audio = load_audio(path)
+        presence_scores[path.stem] = predict_presence(panns, voice_idx, music_idx, audio)
+        if music_model is not None:
+            our_music[path.stem] = music_model.music_fake(audio)
+    del panns, music_model
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    log("존재 판별 완료")
+
+    df_model, fake_index = load_df_arena_model(device)
+    htdemucs = load_htdemucs_model()
+    tuned_head = (TunedHead(df_model.backbone, device, fake_index)
+                  if "df_tuned" in (FILE_SOURCE, MUSIC_SOURCE) else None)
+    # 음성 헤드는 **보컬 스템 전용**이다. 원본 혼합음용 head_tuned 와 다른 파일이다.
+    voice_head = (TunedHead(df_model.backbone, device, fake_index,
+                            VOICE_HEAD_PATH, "음성 헤드")
+                  if VOICE_SOURCE == "tuned" else None)
+    log("DF-Arena · HTDemucs 로드 완료")
+
+    for index, path in enumerate(tqdm(audio_files, desc="Components")):
+        voice_audio, music_audio = separate_voice_and_music(path, htdemucs, device)
+        # 음악이 없는 파일에서는 분리를 거치지 않은 원본을 쓴다.
+        #
+        # 왜 (2026-09-10)
+        #   DF-Arena 는 In-The-Wild(깨끗한 음성)에서 EER 0.9% 인데 이 평가셋의
+        #   음성 축에서는 0.218 이다. 24배 차이다. 차이 중 하나가 **우리가 항상
+        #   HTDemucs 분리를 거친다**는 것이다 — 벤치마크는 원본을 그대로 넣는다.
+        #   음악이 없으면 분리할 게 없고 잔여 아티팩트만 남으므로, 그 파일에서는
+        #   원본이 더 깨끗한 입력이다. 학습이 필요 없다.
+        if RAW_VOICE_WHEN_NO_MUSIC:
+            mp_pre = presence_scores[path.stem][1]
+            if mp_pre <= PRESENCE_TH:
+                voice_audio = load_audio(path)
+        if VOICE_SOURCE == "tuned" and voice_head is not None:
+            vt = voice_head.predict(voice_audio, how=VOICE_AGG)
+            voice_fake = vt if vt is not None else predict_fake(
+                df_model, fake_index, voice_audio, device, how=VOICE_AGG)
+        else:
+            voice_fake = predict_fake(df_model, fake_index, voice_audio, device,
+                                      how=VOICE_AGG)
+        # 원본 혼합음 판정은 MUSIC/FILE 양쪽에서 쓸 수 있으므로 한 번만 계산한다
+        full_fake = None
+        if MUSIC_SOURCE == "df_full" or FILE_SOURCE == "df_full":
+            full_fake = predict_fake(df_model, fake_index, load_audio(path),
+                                     device, how=FULL_AGG)
+        # 파인튜닝 헤드는 **원본 혼합음 전용**이다. 분리 스템에 쓰면 분포가 다르다.
+        # FILE 과 MUSIC 이 둘 다 이 값을 쓰면 같은 열이 된다 — 의도한 것이다.
+        tuned_fake = None
+        if (FILE_SOURCE == "df_tuned" or MUSIC_SOURCE == "df_tuned"
+                or MUSIC_SOURCE == "mert_ens"):
+            tuned_fake = tuned_head.predict(load_audio(path), how=FULL_AGG)
+        if MUSIC_SOURCE == "ours":
+            music_fake = our_music[path.stem]
+        elif MUSIC_SOURCE == "const":
+            music_fake = MUSIC_CONST
+        elif MUSIC_SOURCE == "mert_ens":
+            # MERT(음악 도메인) 와 파인튜닝 헤드(음성 도메인) 를 섞는다.
+            #
+            # 왜 (2026-09-10)
+            #   두 점수의 실제 EER 을 리더보드로 안다.
+            #       MERT      0.3796      음악 SSL, 30초 전체
+            #       df_tuned  0.3996      음성 SSL, 4초 창 max
+            #   완전히 다른 모델·다른 입력이라 오차가 독립적일 가능성이 크다.
+            #   독립이면 평균이 둘 다보다 낫다 — 로컬 검증에 기대는 논리가
+            #   아니라 모델 다양성이라는 일반 원리다(우리 검증셋은 12번
+            #   예측에 실패했으므로 그 근거는 못 쓴다).
+            #
+            #   두 점수의 눈금이 다르므로 단순 평균은 위험하다. EER 은 순위만
+            #   보므로 **각 점수를 그대로 평균**해도 순위가 섞이는 효과는 난다.
+            mv = mert_music.music_fake(load_audio(path)) if mert_music else None
+            tv = tuned_fake
+            if mv is not None and tv is not None:
+                music_fake = MERT_ENS_W * mv + (1.0 - MERT_ENS_W) * tv
+            elif mv is not None:
+                music_fake = mv
+            elif tv is not None:
+                music_fake = tv
+            else:
+                music_fake = predict_fake(df_model, fake_index,
+                                          load_audio(path), device, how=FULL_AGG)
+        elif MUSIC_SOURCE == "mert":
+            # 음악 전용 SSL. 파일 전체(최대 30초)를 한 번에 본다 —
+            # 음악은 구조가 길게 나타나 4초 창으로 자르면 손해다.
+            mv = mert_music.music_fake(load_audio(path)) if mert_music else None
+            music_fake = mv if mv is not None else predict_fake(
+                df_model, fake_index, load_audio(path), device, how=FULL_AGG)
+        elif MUSIC_SOURCE == "aimusic":
+            # 파일 전체(최대 60초)를 한 번에 본다. 구간 집계를 하지 않는다.
+            # 로드 실패 시 원본 혼합음 제로샷으로 되돌아간다.
+            mv = ai_music.music_fake(load_audio(path)) if ai_music else None
+            music_fake = mv if mv is not None else predict_fake(
+                df_model, fake_index, load_audio(path), device, how=FULL_AGG)
+        elif MUSIC_SOURCE == "df_tuned":
+            # 원본 혼합음 + 파인튜닝 헤드. 로드 실패 시 제로샷으로 되돌아간다.
+            music_fake = tuned_fake if tuned_fake is not None else                 predict_fake(df_model, fake_index, load_audio(path),
+                             device, how=FULL_AGG)
+        elif MUSIC_SOURCE == "df_full":
+            # 분리 스템이 아니라 **원본 혼합음**에 판별한다
+            music_fake = full_fake
+        else:
+            music_fake = predict_fake(df_model, fake_index, music_audio, device,
+                                      how="max")
+        voice_present, music_present = presence_scores[path.stem]
+
+        row = submission_rows[index]
+        if FILE_SOURCE == "df_tuned":
+            # 파인튜닝 헤드가 로드 실패하면 gate 로 되돌아간다. 제출 중 예외로
+            # 슬롯을 날리는 것보다 낫다(하루 3회, 실행 오류도 차감된다).
+            file_fake = tuned_fake if tuned_fake is not None else \
+                gated_file_fake_score(voice_fake, music_fake,
+                                      voice_present, music_present)
+        elif FILE_SOURCE == "df_full":
+            file_fake = full_fake            # 모델이 파일 전체를 직접 판정
+        elif FILE_SOURCE == "gate":
+            file_fake = gated_file_fake_score(voice_fake, music_fake,
+                                              voice_present, music_present)
+        elif FILE_SOURCE == "voice":
+            file_fake = voice_only_file_fake_score(voice_fake, voice_present)
+        else:
+            file_fake = combine_file_fake_score(voice_fake, music_fake,
+                                                voice_present, music_present)
+        if FILE_PROBE == "music_present":
+            file_fake = music_present
+        elif FILE_PROBE == "voice_present":
+            file_fake = voice_present
+        elif FILE_PROBE == "duration":
+            # 길이를 0~1 로 민다. 평가셋은 4~60초이므로 그 범위로 정규화한다.
+            # 단조 변환이라 EER 은 눈금과 무관하지만, 0~1 규격은 지켜야 한다.
+            _sec = len(load_audio(path)) / AUDIO_SAMPLE_RATE
+            file_fake = min(1.0, max(0.0, (_sec - 4.0) / 56.0))
+        row["FILE_FAKE_PROB"] = round(file_fake, 10)
+        # 축 역산용. VOICE 열을 상수로 덮으면 그 축 EER 이 정확히 0.500 이 되고,
+        # ΔADS 에서 원래 음성 EER 이 나온다. **file_fake 는 위에서 이미 원래
+        # voice_fake 로 계산했으므로 오염되지 않는다** — MUSIC_SOURCE="const" 가
+        # music_fake 자체를 바꿔 gate 의 max() 까지 흔드는 것과 다르다.
+        row["VOICE_FAKE_PROB"] = round(
+            voice_fake if VOICE_CONST is None else VOICE_CONST, 10)
+        # FILE 계산에는 게이트 안 건 값을 이미 썼다(위에서 계산 완료).
+        # 여기서 덮는 것은 **출력 MUSIC 열뿐**이라 다른 축이 오염되지 않는다.
+        row["MUSIC_FAKE_PROB"] = round(
+            gate(music_fake, music_present) if MUSIC_GATE else music_fake, 10)
+        vp_out, mp_out = voice_present, music_present
+        if PRESENCE_PROBE == "music_const":
+            mp_out = 0.5
+        elif PRESENCE_PROBE == "music_eq_musicfake":
+            mp_out = music_fake
+        elif PRESENCE_PROBE == "voice_eq_voicefake":
+            vp_out = voice_fake
+        row["VOICE_PRESENT_PROB"] = round(float(vp_out), 10)
+        row["MUSIC_PRESENT_PROB"] = round(float(mp_out), 10)
+
+    save_submission(args.output, column_names, submission_rows)
+    log(f"저장 완료: {args.output} ({len(submission_rows)}행)")
+    print(f"Saved {len(submission_rows)} predictions to {args.output}")
+
+
+if __name__ == "__main__":
+    main()

@@ -56,7 +56,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--epochs", type=int, default=8)
     ap.add_argument("--batch", type=int, default=8)
-    ap.add_argument("--lr-backbone", type=float, default=1e-5)
+    ap.add_argument("--lr-backbone", type=float, default=5e-6)
+    ap.add_argument("--warmup", type=int, default=1, help="백본을 얼려 헤드만 맞추는 에폭 수")
     ap.add_argument("--lr-head", type=float, default=1e-3)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="music_ft")
@@ -74,9 +75,20 @@ def main() -> int:
     w = np.array([1 / (2 * nd[y] * size[c]) for y, c in zip(yt, cells)], np.float32); w *= len(w) / w.sum()
     print(f"학습 {len(tr):,} 가짜 {yt.mean():.1%} · 검증 {len(va):,}", flush=True)
 
+    from transformers import Wav2Vec2FeatureExtractor
+    fe = Wav2Vec2FeatureExtractor.from_pretrained(str(MERT_DIR), trust_remote_code=True,
+                                                  local_files_only=True)
     ssl = AutoModel.from_pretrained(str(MERT_DIR), trust_remote_code=True, local_files_only=True).to(dev)
     ssl.gradient_checkpointing_enable()
-    head = nn.Sequential(nn.Linear(768, 256), nn.ReLU(), nn.Dropout(0.3), nn.Linear(256, 2)).to(dev)
+    # 13개 층을 이어붙여 헤드에 넣는다. 마지막 층만 쓰면 출구가 좁다 —
+    # 고정 상태 실측에서 마지막 층 0.2550 vs 전 층 0.1800 이었고, 미세조정 3에폭이
+    # 0.2046 에서 정체했다(2026-09-22).
+    # CNN 프런트엔드는 얼린다(wav2vec2 계열 미세조정의 표준).
+    if hasattr(ssl, "feature_extractor") and hasattr(ssl.feature_extractor, "_freeze_parameters"):
+        ssl.feature_extractor._freeze_parameters()
+    # 층마다 스케일이 달라 정규화 없이 9,984차원을 Linear 에 넣으면 학습이 진동한다.
+    head = nn.Sequential(nn.LayerNorm(13 * 768), nn.Linear(13 * 768, 256), nn.ReLU(),
+                         nn.Dropout(0.3), nn.Linear(256, 2)).to(dev)
     opt = torch.optim.AdamW([{"params": ssl.parameters(), "lr": a.lr_backbone},
                              {"params": head.parameters(), "lr": a.lr_head}], weight_decay=1e-2)
     scaler = torch.amp.GradScaler("cuda")
@@ -87,15 +99,19 @@ def main() -> int:
         return librosa.resample(np.asarray(x, np.float32), orig_sr=SR, target_sr=MERT_SR)
 
     def batch_x(rows):
+        # 특징 추출기를 반드시 거친다(do_normalize=true). 캐싱·추론은 fe() 를 통과한
+        # 평균0/분산1 입력을 MERT 에 넣는데, 여기서 원본 파형을 그대로 넣었더니
+        # 백본을 얼린 에폭 1 조차 0.2356 이었다(프로빙은 같은 데이터로 0.1055).
         xs = [load(r[0]) for r in rows]
-        n = max(x.size for x in xs)
-        return torch.from_numpy(np.stack([np.pad(x, (0, n - x.size)) for x in xs])).to(dev)
+        return fe(xs, sampling_rate=MERT_SR, return_tensors="pt",
+                  padding=True)["input_values"].to(dev)
 
     def score(rows):
         ssl.eval(); head.eval(); out = []
         with torch.inference_mode(), torch.autocast("cuda", torch.float16):
             for s in range(0, len(rows), a.batch):
-                z = ssl(batch_x(rows[s:s + a.batch])).last_hidden_state.mean(1)
+                hs = ssl(batch_x(rows[s:s + a.batch]), output_hidden_states=True).hidden_states
+                z = torch.cat([h.mean(1) for h in hs], dim=1)
                 out.extend(torch.softmax(head(z.float()), -1)[:, 1].float().cpu().numpy())
         return np.array(out)
 
@@ -109,13 +125,17 @@ def main() -> int:
     rng = np.random.default_rng(a.seed)
     yv = np.array([r[1] for r in va]); dv = np.array([r[2] for r in va])
     for ep in range(start + 1, a.epochs + 1):
-        ssl.train(); head.train(); t0 = time.time()
+        frozen = ep <= a.warmup
+        for q in ssl.parameters():
+            q.requires_grad_(not frozen)
+        ssl.train(not frozen); head.train(); t0 = time.time()
         order = rng.permutation(len(tr))
         for s in range(0, len(order), a.batch):
             ix = order[s:s + a.batch]; rows = [tr[i] for i in ix]
             opt.zero_grad(set_to_none=True)
             with torch.autocast("cuda", torch.float16):
-                z = ssl(batch_x(rows)).last_hidden_state.mean(1)
+                hs = ssl(batch_x(rows), output_hidden_states=True).hidden_states
+                z = torch.cat([h.mean(1) for h in hs], dim=1)
                 loss = (lf(head(z.float()), torch.from_numpy(yt[ix]).long().to(dev))
                         * torch.from_numpy(w[ix]).to(dev)).mean()
             scaler.scale(loss).backward(); scaler.step(opt); scaler.update()
@@ -126,7 +146,7 @@ def main() -> int:
         if e < best:
             best = e
             torch.save({"ssl": ssl.state_dict(), "head": head.state_dict(), "epoch": ep,
-                        "eer": e, "crop_sec": 12.0, "pool": None}, ck)
+                        "eer": e, "crop_sec": 12.0, "pool": "concat"}, ck)
             print("  ← 저장", flush=True)
     print(f"최고 검증 EER {best:.4f}")
     return 0

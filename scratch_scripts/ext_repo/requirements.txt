@@ -1,0 +1,16 @@
+# Inference dependencies. Target: Linux, Python 3.10/3.11, CUDA.
+# Exact server preinstalled versions were not provided.
+numpy==1.26.4
+torch==2.5.1
+torchaudio==2.5.1
+transformers==4.44.2
+accelerate==0.34.2
+librosa==0.10.2.post1
+soundfile==0.12.1
+soxr==0.5.0.post1
+demucs==4.0.1
+panns-inference==0.1.1
+torchlibrosa==0.1.0
+einops==0.8.0
+tqdm==4.66.5
+matplotlib==3.9.2

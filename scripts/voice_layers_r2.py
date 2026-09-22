@@ -10,7 +10,8 @@ import gc, importlib.util, json, sys, time
 from pathlib import Path
 import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
-REP = ROOT / "data" / "external" / "interim" / "replica" / "r2"
+_TAG = sys.argv[1] if len(sys.argv) > 1 else "r2"
+REP = ROOT / "data" / "external" / "interim" / "replica" / _TAG
 
 
 def main() -> int:

@@ -13,7 +13,8 @@ for _s in (sys.stdout, sys.stderr):
     if hasattr(_s, "reconfigure"):
         _s.reconfigure(encoding="utf-8", errors="replace")
 ROOT = Path(__file__).resolve().parents[1]
-REP = ROOT / "data" / "external" / "interim" / "replica" / "r2"
+_TAG = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("voice_") else "r2"
+REP = ROOT / "data" / "external" / "interim" / "replica" / _TAG
 sys.path.insert(0, str(ROOT / "scripts"))
 from check_voice_agg_replica import eer          # noqa: E402
 from gate_music_heads import mk as music_head    # noqa: E402
@@ -59,7 +60,7 @@ def main() -> int:
     yF = np.array([meta[i]["FILE_FAKE"] for i in ids]); part = np.array(["partial" in meta[i]["how"] for i in ids])
     tel = np.array([meta[i]["tel"] for i in ids])
     print(f"\n{'헤드':22s} {'r2음성':>7s} {'부분생성':>8s} {'전화채널':>8s} {'r2파일':>7s} {'음성오탐':>8s}")
-    for name in ["현재 제출(voice_pool)"] + sys.argv[1:]:
+    for name in ["현재 제출(voice_pool)"] + [x for x in sys.argv[1:] if x.startswith("voice_")]:
         sw = cur if name.startswith("현재") else win_scores(f"models/{name}.pt")
         v = agg(sw); F = 1 - (1 - g(v, vp)) * (1 - g(mus, mp)); r = VP & (yV == 0)
         ep = eer(v[VP & (part | (yV == 0))], yV[VP & (part | (yV == 0))])

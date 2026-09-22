@@ -122,3 +122,17 @@ BY-NC-ND 는 **변형물의 배포**만 금지하고 원본 그대로의 재배�
 따라 **원본 파일 + `scripts/build_music_v4_items.py`(seed 2026915) + 목록 JSON
 (`data/external/feats/items_v4_*.json`, 원본 경로·음량 명시) + `scripts/cache_music_items.py`**
 를 2차 평가 자료로 제출한다. 섞인 오디오 자체는 저장하지 않는다(임베딩만 캐시).
+
+## 원본 아카이브 삭제 (2026-09-23)
+
+디스크가 차서 아래를 지웠다. **학습·검증에는 영향이 없다** — 전부 추출본이나 특징 캐시가 따로 있다.
+
+| 지운 것 | 크기 | 근거 |
+|---|---|---|
+| `raw/artifactbench` | 15 GB | parquet 원본. 추출본 `raw/ab/ab-*` 로 학습한다 |
+| `raw/ctrsvdd` | 19 GB | 가창. 한국어 전용 규칙으로 학습 제외. 특징 캐시 `feats/song_*` 는 남겼다 |
+| `raw/asvspoof2019-hf`, `-la` | 13 GB | 한국어 전용 규칙으로 기각된 데이터 |
+| `raw/fakemusiccaps` | 6.7 GB | 7z 압축본. 추출본 `raw/fmc-*` 가 있고 기여도는 중립~마이너스로 측정됨 |
+| **`aihub/` 원본 전체** | **193 GB** | 상담음성·K-pop 루프·국악·KsponSpeech 의 **다운로드 원본**. 풀 26,276 항목이 전부 `interim/` 의 16kHz 정규화본으로 해결되는 것을 **전수 확인**한 뒤 삭제. 전처리를 바꿔 다시 뽑아야 하면 AI Hub 에서 재다운로드가 필요하다 |
+
+`interim/` 의 정규화본과 `feats/` 의 캐시는 그대로다. AI Hub 데이터는 여전히 **국외 반출 금지**다.
