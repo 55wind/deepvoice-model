@@ -85,6 +85,8 @@ def main() -> int:
     ap.add_argument("--stage", type=int, choices=[1, 2, 3, 4], default=1)
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--drop", default="",
+                    help="학습에서 뺄 도메인(쉼표, 접두사 일치). 기여도 측정용")
     ap.add_argument("--out", required=True, help="models/ 안의 파일명만")
     ap.add_argument("--extra-train", action="append", default=[],
                     help="FEATS 아래의 추가 학습 캐시 디렉터리")
@@ -105,7 +107,12 @@ def main() -> int:
         sys.exit(f"캐시 없음: {miss}")          # 조용히 건너뛰지 않는다 (18-A 함정)
     parts = [load(FEATS / d) for d in dirs]
     Xt = np.concatenate([p[0] for p in parts]); yt = np.concatenate([p[1] for p in parts])
-    dt = np.concatenate([p[2] for p in parts])
+    dt = np.concatenate([p[2] for p in parts]); rt = np.concatenate([p[3] for p in parts])
+    drop = [x.strip() for x in a.drop.split(",") if x.strip()]
+    if drop:
+        keep = ~np.array([any(str(r).startswith(x) for x in drop) for r in rt])
+        print(f"제외 {drop}: {int((~keep).sum()):,}개 빠짐")
+        Xt, yt, dt = Xt[keep], yt[keep], dt[keep]
     val_dirs = dict(VAL)
     val_dirs.update((d, d) for d in a.extra_val)
     V = {k: load(FEATS / d) for k, d in val_dirs.items()
