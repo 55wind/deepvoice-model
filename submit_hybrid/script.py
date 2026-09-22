@@ -1257,22 +1257,69 @@ class VoicePoolHead:
         self.antidf = antidf
         self.device = device
         self.feat = "both"
+        self.ad_pool = None
         try:
             import torch.nn as nn
             ck = torch.load(str(path), map_location="cpu", weights_only=False)
             self.feat = ck.get("feat", "both")
-            mu = np.asarray(ck["mu"], dtype=np.float32)
-            self.mu = torch.from_numpy(mu).to(device)
-            self.sd = torch.from_numpy(np.asarray(ck["sd"], np.float32)).to(device)
+            self.ad_pool = ck.get("ad_pool")
+            if self.ad_pool:
+                self.mu_df = torch.from_numpy(
+                    np.asarray(ck["mu_df"], np.float32)).to(device)
+                self.sd_df = torch.from_numpy(
+                    np.asarray(ck["sd_df"], np.float32)).to(device)
+                self.mu_ad = torch.from_numpy(
+                    np.asarray(ck["mu_ad"], np.float32)).to(device)
+                self.sd_ad = torch.from_numpy(
+                    np.asarray(ck["sd_ad"], np.float32)).to(device)
+                if self.ad_pool == "wsum":
+                    self.layer_w = torch.from_numpy(
+                        np.asarray(ck["layer_w"], np.float32)).to(device)
+            else:
+                mu = np.asarray(ck["mu"], dtype=np.float32)
+                self.mu = torch.from_numpy(mu).to(device)
+                self.sd = torch.from_numpy(
+                    np.asarray(ck["sd"], np.float32)).to(device)
             hidden = int(ck["state"]["0.weight"].shape[0])
-            head = nn.Sequential(nn.Linear(mu.shape[-1], hidden), nn.ReLU(),
+            din = int(ck["state"]["0.weight"].shape[1])
+            head = nn.Sequential(nn.Linear(din, hidden), nn.ReLU(),
                                  nn.Dropout(0.3), nn.Linear(hidden, 2))
             head.load_state_dict(ck["state"])
             self.model = head.to(device).eval()
-            log(f"음성 헤드 로드 (검증 EER {ck.get('eer'):.4f}, 특징 {self.feat})")
+            log(f"음성 헤드 로드 (검증 EER {ck.get('eer'):.4f}, 특징 {self.feat}"
+                f"{', ad_pool=' + self.ad_pool if self.ad_pool else ''})")
         except Exception:
             log("음성 헤드 로드 실패 → DF-Arena 제로샷으로 되돌린다")
             log(traceback.format_exc())
+
+    def _features(self, x):
+        if self.ad_pool:
+            f = df_shared_feature(self.backbone, x).float().mean(dim=1)
+            if self.antidf is None or self.antidf.model is None:
+                raise RuntimeError("AntiDeepfake unavailable")
+            hs = self.antidf.ssl(x, output_hidden_states=True).hidden_states
+            a = torch.stack([h.mean(dim=1) for h in hs], 1).float()
+            a = (a - self.mu_ad) / self.sd_ad
+            if self.ad_pool == "last":
+                a = a[:, -1]
+            elif self.ad_pool == "mean":
+                a = a.mean(1)
+            elif self.ad_pool == "concat":
+                a = a.reshape(a.shape[0], -1)
+            elif self.ad_pool == "wsum":
+                a = (self.layer_w[None, :, None] * a).sum(1)
+            else:
+                raise ValueError(f"unknown ad_pool: {self.ad_pool}")
+            return torch.cat([(f - self.mu_df) / self.sd_df, a], dim=1)
+
+        parts = []
+        if self.feat in ("df", "both"):
+            parts.append(df_shared_feature(self.backbone, x).float().mean(dim=1))
+        if self.feat in ("ad", "both"):
+            if self.antidf is None or self.antidf.model is None:
+                raise RuntimeError("AntiDeepfake unavailable")
+            parts.append(self.antidf.ssl(x).last_hidden_state.mean(dim=1).float())
+        return (torch.cat(parts, dim=1) - self.mu) / self.sd
 
     def fake_windows(self, audio):
         """창(4.04초)마다 P(가짜). 임베딩을 평균하지 않고 창 단위로 헤드를 통과한다."""
@@ -1288,14 +1335,7 @@ class VoicePoolHead:
             for k in range(0, len(segs), SCORE_BATCH):
                 x = torch.from_numpy(segs[k:k + SCORE_BATCH]).to(self.device)
                 with torch.inference_mode():
-                    parts = []
-                    if self.feat in ("df", "both"):
-                        parts.append(df_shared_feature(self.backbone, x).float().mean(dim=1))
-                    if self.feat in ("ad", "both"):
-                        if self.antidf is None or self.antidf.model is None:
-                            return None
-                        parts.append(self.antidf.ssl(x).last_hidden_state.mean(dim=1).float())
-                    z = (torch.cat(parts, dim=1) - self.mu) / self.sd
+                    z = self._features(x)
                     out.append(torch.softmax(self.model(z.float()), dim=-1)[:, 1].cpu().numpy())
             return np.concatenate(out).astype(np.float32)
         except Exception:
@@ -1313,26 +1353,13 @@ class VoicePoolHead:
             if MAX_VOICE_WIN:
                 starts = starts[:MAX_VOICE_WIN]
             segs = np.stack([extract_segment(a, s0) for s0 in starts])
-            fdf, fad = [], []
+            feats = []
             for k in range(0, len(segs), SCORE_BATCH):
                 x = torch.from_numpy(segs[k:k + SCORE_BATCH]).to(self.device)
                 with torch.inference_mode():
-                    if self.feat in ("df", "both"):
-                        fdf.append(df_shared_feature(self.backbone, x)
-                                   .float().mean(dim=1).cpu().numpy())
-                    if self.feat in ("ad", "both"):
-                        if self.antidf is None or self.antidf.model is None:
-                            return None
-                        fad.append(self.antidf.ssl(x).last_hidden_state
-                                   .mean(dim=1).float().cpu().numpy())
-            parts = []
-            if fdf:
-                parts.append(np.concatenate(fdf).mean(0))
-            if fad:
-                parts.append(np.concatenate(fad).mean(0))
-            z = torch.from_numpy(np.concatenate(parts)[None]).to(self.device)
+                    feats.append(self._features(x).cpu())
+            z = torch.cat(feats, dim=0).mean(0, keepdim=True).to(self.device)
             with torch.inference_mode():
-                z = (z - self.mu) / self.sd
                 return float(torch.softmax(self.model(z.float()), dim=-1)[0, 1])
         except Exception:
             log("음성 헤드 판정 실패 → 제로샷")

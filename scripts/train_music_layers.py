@@ -86,20 +86,33 @@ def main() -> int:
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", required=True, help="models/ 안의 파일명만")
+    ap.add_argument("--extra-train", action="append", default=[],
+                    help="FEATS 아래의 추가 학습 캐시 디렉터리")
+    ap.add_argument("--extra-val", action="append", default=[],
+                    help="FEATS 아래의 추가 검증 캐시 디렉터리")
+    ap.add_argument("--selection-val", default="",
+                    help="선택 기준 검증 키. 추가 검증을 주면 그 키를 권장")
     a = ap.parse_args()
 
     import torch
     import torch.nn as nn
     torch.manual_seed(a.seed)
 
-    dirs = [d for d in TRAIN[a.stage] if (FEATS / d / "emb.npy").exists()]
-    miss = [d for d in TRAIN[a.stage] if d not in dirs]
+    requested_train = TRAIN[a.stage] + a.extra_train
+    dirs = [d for d in requested_train if (FEATS / d / "emb.npy").exists()]
+    miss = [d for d in requested_train if d not in dirs]
     if miss:
         sys.exit(f"캐시 없음: {miss}")          # 조용히 건너뛰지 않는다 (18-A 함정)
     parts = [load(FEATS / d) for d in dirs]
     Xt = np.concatenate([p[0] for p in parts]); yt = np.concatenate([p[1] for p in parts])
     dt = np.concatenate([p[2] for p in parts])
-    V = {k: load(FEATS / d) for k, d in VAL if (FEATS / d / "emb.npy").exists()}
+    val_dirs = dict(VAL)
+    val_dirs.update((d, d) for d in a.extra_val)
+    V = {k: load(FEATS / d) for k, d in val_dirs.items()
+         if (FEATS / d / "emb.npy").exists()}
+    selection_val = a.selection_val or ("v2val" if not a.extra_val else a.extra_val[0])
+    if selection_val not in V:
+        sys.exit(f"선택 검증 캐시 없음: {selection_val}")
     print(f"[{a.pool}] 학습 {len(yt):,} 가짜 {yt.mean():.1%}  검증 " +
           ", ".join(f"{k} {len(v[1]):,}" for k, v in V.items()), flush=True)
 
@@ -145,14 +158,18 @@ def main() -> int:
             (lf(head(pool(X[ix])), Y[ix]) * W[ix]).mean().backward()
             opt.step()
         P = evaluate()
-        e2 = eer(P["v2val"], V["v2val"][1]); eb = eer(P["bgm"], V["bgm"][1]) if "bgm" in P else np.nan
-        score = np.nanmean([e2, eb])
+        e2 = eer(P["v2val"], V["v2val"][1])
+        es = eer(P[selection_val], V[selection_val][1])
+        eb = eer(P["bgm"], V["bgm"][1]) if "bgm" in P else np.nan
+        score = np.nanmean([es, e2, eb])
         if score < best:
             best, best_ep = score, ep
             best_state = ({k: v.detach().clone() for k, v in head.state_dict().items()},
                           torch.softmax(lw, 0).detach().cpu().numpy().copy())
         if ep == 1 or ep % 10 == 0:
-            print(f"epoch {ep:02d}: v2val {e2:.4f}  bgm {eb:.4f}  선택 {score:.4f} (best {best:.4f} @ {best_ep})", flush=True)
+            print(f"epoch {ep:02d}: {selection_val} {es:.4f}  "
+                  f"v2val {e2:.4f}  bgm {eb:.4f}  선택 {score:.4f} "
+                  f"(best {best:.4f} @ {best_ep})", flush=True)
 
     head.load_state_dict(best_state[0])
     lw_final = best_state[1]
@@ -160,6 +177,7 @@ def main() -> int:
         lw.copy_(torch.log(torch.from_numpy(lw_final).to(dev) + 1e-12))
     P = evaluate()
     print(f"\n[{a.pool}] 선택 epoch {best_ep}")
+    print(f"  {selection_val} EER {eer(P[selection_val], V[selection_val][1]):.4f}")
     print(f"  v2val EER {eer(P['v2val'], V['v2val'][1]):.4f}")
     if "bgm" in P:
         yb, rb = V["bgm"][1], V["bgm"][3]; lv = np.array([r.split(":")[1] for r in rb])
@@ -172,7 +190,8 @@ def main() -> int:
     torch.save({"state": {k: v.cpu() for k, v in head.state_dict().items()},
                 "mu": mu.astype(np.float32), "sd": sd.astype(np.float32),
                 "pool": a.pool, "layer_w": lw_final.astype(np.float32),
-                "eer": float(eer(P["v2val"], V["v2val"][1])),
+                "eer": float(eer(P[selection_val], V[selection_val][1])),
+                "eer_selection": selection_val,
                 "eer_bgm": float(eer(P["bgm"], V["bgm"][1])) if "bgm" in P else None,
                 "epoch": best_ep, "crop_sec": 12.0, "train_dirs": dirs}, MODELS / a.out)
     print(f"저장 models/{a.out}")

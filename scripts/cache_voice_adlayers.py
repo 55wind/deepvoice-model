@@ -53,8 +53,27 @@ def main() -> int:
         sys.exit("AntiDeepfake 로드 실패")
     emb = None
     if ep.exists():
-        emb = np.lib.format.open_memmap(ep, mode="r+"); done = np.load(dp)
+        emb = np.lib.format.open_memmap(ep, mode="r+")
+        if emb.shape[0] != n:
+            sys.exit(f"캐시 행 수 불일치: {ep}={emb.shape[0]:,}, manifest={n:,}")
+        if dp.exists():
+            done = np.load(dp)
+            if done.shape != (n,):
+                sys.exit(f"완료 마스크 크기 불일치: {dp}={done.shape}, manifest={(n,)}")
+        else:
+            # A guard may stop the process after the memmap is created but before
+            # the first checkpoint.  Recover written rows instead of crashing or
+            # discarding a potentially large cache.
+            done = np.zeros(n, np.uint8)
+            for j in range(0, n, 128):
+                block = np.asarray(emb[j:j + 128])
+                axes = tuple(range(1, block.ndim))
+                done[j:j + len(block)] = np.any(block != 0, axis=axes)
+            np.save(dp, done)
+            print(f"완료 마스크 복구: {int(done.sum()):,}/{n:,}", flush=True)
     else:
+        if dp.exists():
+            print(f"경고: 특징 캐시가 없어 완료 마스크를 무시함: {dp}", flush=True)
         done = np.zeros(n, np.uint8)
     todo = np.flatnonzero(done == 0)
     print(f"{a.tag}_{a.split}: 전체 {n:,} 남은 {len(todo):,}", flush=True)
@@ -86,7 +105,9 @@ def main() -> int:
                 break
         done[i] = 1
         if c % 200 == 0 or c == len(todo):
-            emb.flush(); np.save(dp, done)
+            if emb is not None:
+                emb.flush()
+            np.save(dp, done)
             el = time.time() - t0
             print(f"  {c:,}/{len(todo):,}  {el/c*1000:.0f} ms/개", flush=True)
     if emb is not None:
