@@ -93,6 +93,9 @@ def main() -> int:
     ap.add_argument("--pool", default="", choices=["", "manifest"],
                     help="manifest 면 pool_manifest.csv 전체에서 고른다"
                          "(홀드아웃 배정과 무관하게 임의 코퍼스를 뽑을 때)")
+    ap.add_argument("--manifest", default="",
+                    help="pool CSV 대신 JSON 매니페스트에서 행을 읽는다(증강본 등). "
+                         "path·dataset·role 키가 필요하다")
     ap.add_argument("--song", action="store_true",
                     help="말소리(FS/RS) 대신 CtrSVDD 가창(FV/RV)을 캐시한다")
     ap.add_argument("--no-tuned", action="store_true",
@@ -111,10 +114,14 @@ def main() -> int:
     src = (INTERIM / "pool_manifest.csv") if a.pool == "manifest"         else (INTERIM / f"pool_{a.split}.csv")
     roles = SONG_ROLES if a.song else VOICE_ROLES
     want = {d.strip() for d in a.datasets.split(",") if d.strip()}
-    rows = [r for r in csv.DictReader(src.open(encoding="utf-8"))
-            if r["role"] in roles
-            and (not want or r["dataset"] in want)
-            and (want or not a.song or r["dataset"].startswith(SONG_PREFIX))]
+    if a.manifest:
+        rows = [r for r in json.loads(Path(a.manifest).read_text(encoding="utf-8"))
+                if r["role"] in roles]
+    else:
+        rows = [r for r in csv.DictReader(src.open(encoding="utf-8"))
+                if r["role"] in roles
+                and (not want or r["dataset"] in want)
+                and (want or not a.song or r["dataset"].startswith(SONG_PREFIX))]
     if a.limit:
         rng = np.random.default_rng(912)
         fk = [k for k, v in roles.items() if v == 1][0]

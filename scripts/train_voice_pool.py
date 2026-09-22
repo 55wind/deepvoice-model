@@ -113,6 +113,8 @@ def main() -> int:
     ap.add_argument("--dropout", type=float, default=0.3)
     ap.add_argument("--out", default="voice_pool.pt")
     ap.add_argument("--seed", type=int, default=912)
+    ap.add_argument("--save-last", action="store_true",
+                    help="검증 최저점 대신 마지막 에폭을 저장한다(검증이 0.0007 로 포화, 2026-09-23)")
     a = ap.parse_args()
 
     import torch
@@ -182,7 +184,7 @@ def main() -> int:
             p = torch.softmax(model(Xv).float(), dim=-1)[:, 1].cpu().numpy()
         e = eer(p, yva)
         mark = ""
-        if e < best:
+        if e < best or (a.save_last and ep == a.epochs):
             best, best_ep = e, ep
             torch.save({"state": model.state_dict(), "eer": e, "epoch": ep,
                         "mu": mu, "sd": sd, "feat": a.feat, "args": vars(a)},

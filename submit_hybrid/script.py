@@ -599,8 +599,12 @@ class MertMusicModel:
                 local_files_only=True).to(device).eval()
             self.fe = Wav2Vec2FeatureExtractor.from_pretrained(
                 str(MERT_DIR), trust_remote_code=True, local_files_only=True)
-            ck = torch.load(str(MERT_HEAD_PATH), map_location="cpu",
-                            weights_only=False)
+            # music_mert*.pt 가 여러 개면 **파일 안에서** 확률을 평균한다(씨드 앙상블).
+            # 2026-09-22 실측: 6씨드 평균이 단일 대비 r4 MP3 0.1800->0.1400,
+            # 진짜 오탐 8.0%->4.7%, YuE 미지 0.0594->0.0561. MERT 순방향은 한 번만
+            # 돌고 헤드는 0.8MB 짜리라 비용이 거의 없다. 다른 파일 통계는 쓰지 않는다.
+            paths = sorted(MERT_HEAD_PATH.parent.glob("music_mert*.pt"))
+            ck = torch.load(str(paths[0]), map_location="cpu", weights_only=False)
             # pool 이 있으면 MERT 13개 층 헤드다(2026-09-18, scripts/train_music_layers.py).
             #   r2 층 탐침: 마지막 층 0.2550 -> 전 층 0.1800. 없으면 예전 마지막 층 헤드.
             self.pool = ck.get("pool")
@@ -611,6 +615,19 @@ class MertMusicModel:
                                  nn.Dropout(0.3), nn.Linear(256, 2))
             head.load_state_dict(ck["state"])
             self.model = head.to(device).eval()
+            self.heads = []
+            for q in paths:
+                c = ck if q == paths[0] else torch.load(str(q), map_location="cpu",
+                                                        weights_only=False)
+                m = nn.Sequential(nn.Linear(int(c["state"]["0.weight"].shape[1]), 256),
+                                  nn.ReLU(), nn.Dropout(0.3), nn.Linear(256, 2))
+                m.load_state_dict(c["state"])
+                self.heads.append((
+                    m.to(device).eval(), c.get("pool"),
+                    torch.from_numpy(np.asarray(c["mu"], np.float32)).to(device),
+                    torch.from_numpy(np.asarray(c["sd"], np.float32)).to(device),
+                    None if c.get("pool") != "wsum" else
+                    torch.from_numpy(np.asarray(c["layer_w"], np.float32)).to(device)))
             self.crop_sec = float(ck.get("crop_sec") or 0.0)
             self.mu = torch.from_numpy(np.asarray(ck["mu"], dtype=np.float32)).to(device)
             self.sd = torch.from_numpy(np.asarray(ck["sd"], dtype=np.float32)).to(device)
@@ -646,17 +663,21 @@ class MertMusicModel:
                 if self.pool:
                     hs = self.ssl(inp["input_values"].to(self.device),
                                   output_hidden_states=True).hidden_states
-                    z = torch.stack([h.mean(dim=1)[0] for h in hs])[None].float()   # (1,13,768)
-                    z = (z - self.mu) / self.sd
-                    if self.pool == "last":
-                        z = z[:, 12]
-                    elif self.pool == "mean":
-                        z = z.mean(1)
-                    elif self.pool == "concat":
-                        z = z.reshape(1, -1)
-                    else:
-                        z = (self.layer_w[None, :, None] * z).sum(1)
-                else:
+                    raw = torch.stack([h.mean(dim=1)[0] for h in hs])[None].float()  # (1,13,768)
+                    ps = []
+                    for m, pool, mu, sd, lw in self.heads:
+                        z = (raw - mu) / sd
+                        if pool == "last":
+                            z = z[:, 12]
+                        elif pool == "mean":
+                            z = z.mean(1)
+                        elif pool == "concat":
+                            z = z.reshape(1, -1)
+                        else:
+                            z = (lw[None, :, None] * z).sum(1)
+                        ps.append(torch.softmax(m(z.float()), dim=-1)[0, 1])
+                    return float(torch.stack(ps).mean())
+                if True:
                     o = self.ssl(inp["input_values"].to(self.device))
                     z = o.last_hidden_state.mean(dim=1)
                     z = (z - self.mu) / self.sd
@@ -1286,7 +1307,22 @@ class VoicePoolHead:
                                  nn.Dropout(0.3), nn.Linear(hidden, 2))
             head.load_state_dict(ck["state"])
             self.model = head.to(device).eval()
-            log(f"음성 헤드 로드 (검증 EER {ck.get('eer'):.4f}, 특징 {self.feat}"
+            # voice_pool_ens*.pt 가 있으면 창 단위로 가중 평균한다(파일 안에서만, 2026-09-23).
+            # 증강 헤드는 전화채널·부분생성·겹침에 강하고 기본 헤드는 노래 보컬·진짜 음성에
+            # 강하다. 반반 섞으면 r2 파일 EER 0.1941 -> 0.1741, v1 관문 0.0750 -> 0.0683.
+            self.extra = []
+            if not self.ad_pool:
+                for q in sorted(Path(path).parent.glob("voice_pool_ens*.pt")):
+                    c = torch.load(str(q), map_location="cpu", weights_only=False)
+                    m = nn.Sequential(nn.Linear(int(c["state"]["0.weight"].shape[1]), hidden),
+                                      nn.ReLU(), nn.Dropout(0.3), nn.Linear(hidden, 2))
+                    m.load_state_dict(c["state"])
+                    self.extra.append((m.to(device).eval(),
+                                       torch.from_numpy(np.asarray(c["mu"], np.float32)).to(device),
+                                       torch.from_numpy(np.asarray(c["sd"], np.float32)).to(device),
+                                       float(c.get("ens_w", 1.0))))
+            log(f"음성 헤드 로드 (검증 EER {ck.get('eer'):.4f}, 특징 {self.feat}, "
+                f"동반 헤드 {len(self.extra)}개"
                 f"{', ad_pool=' + self.ad_pool if self.ad_pool else ''})")
         except Exception:
             log("음성 헤드 로드 실패 → DF-Arena 제로샷으로 되돌린다")
@@ -1312,6 +1348,9 @@ class VoicePoolHead:
                 raise ValueError(f"unknown ad_pool: {self.ad_pool}")
             return torch.cat([(f - self.mu_df) / self.sd_df, a], dim=1)
 
+        return (self._raw(x) - self.mu) / self.sd
+
+    def _raw(self, x):
         parts = []
         if self.feat in ("df", "both"):
             parts.append(df_shared_feature(self.backbone, x).float().mean(dim=1))
@@ -1319,7 +1358,7 @@ class VoicePoolHead:
             if self.antidf is None or self.antidf.model is None:
                 raise RuntimeError("AntiDeepfake unavailable")
             parts.append(self.antidf.ssl(x).last_hidden_state.mean(dim=1).float())
-        return (torch.cat(parts, dim=1) - self.mu) / self.sd
+        return torch.cat(parts, dim=1)
 
     def fake_windows(self, audio):
         """창(4.04초)마다 P(가짜). 임베딩을 평균하지 않고 창 단위로 헤드를 통과한다."""
@@ -1335,8 +1374,17 @@ class VoicePoolHead:
             for k in range(0, len(segs), SCORE_BATCH):
                 x = torch.from_numpy(segs[k:k + SCORE_BATCH]).to(self.device)
                 with torch.inference_mode():
-                    z = self._features(x)
-                    out.append(torch.softmax(self.model(z.float()), dim=-1)[:, 1].cpu().numpy())
+                    if self.extra:
+                        r = self._raw(x)
+                        p = torch.softmax(self.model(((r - self.mu) / self.sd).float()), dim=-1)[:, 1]
+                        tot = 1.0
+                        for m, mu, sd, w in self.extra:
+                            p = p + w * torch.softmax(m(((r - mu) / sd).float()), dim=-1)[:, 1]
+                            tot += w
+                        out.append((p / tot).cpu().numpy())
+                    else:
+                        z = self._features(x)
+                        out.append(torch.softmax(self.model(z.float()), dim=-1)[:, 1].cpu().numpy())
             return np.concatenate(out).astype(np.float32)
         except Exception:
             log("음성 헤드 창별 판정 실패 → 전체 평균 방식")
