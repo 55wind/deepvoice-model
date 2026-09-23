@@ -298,7 +298,15 @@ MERT_DIR = MODEL_DIR / "mert"
 MERT_HEAD_PATH = MODEL_DIR / "music_mert.pt"
 SONICS_DIR = MODEL_DIR / "sonics"          # SpecTTTra-alpha-120s 가중치
 SONICS_PKG = MODEL_DIR / "sonics_pkg"      # 벤더링한 sonics 패키지 (MIT)
-ANTIDF_DIR = MODEL_DIR / "antideepfake"    # AntiDeepfake (MMS-300M), HF 키로 변환됨
+ANTIDF_DIR = MODEL_DIR / "antideepfake"
+# 미세조정한 AntiDeepfake(2026-09-24). 있으면 노래가 아닌 파일에서 음성 창 점수와 반반 섞는다.
+# v1 관문(안 본 한국어 TTS) 0.0633 -> 0.0400. 진짜 노래를 학습에서 못 봐서 사람 노래를 가짜로
+# 부른다(r2 오탐 72%) — 그래서 PANNs 노래 확률이 SING_TH 를 넘으면 쓰지 않는다.
+ADFT_PATH = MODEL_DIR / "antidf_ft.pt"
+ADFT_W = 0.5
+SING_TH = 0.3
+SING_LABELS = ["Singing", "Choir", "Male singing", "Female singing", "Child singing",
+               "Synthetic singing", "Rapping", "Humming"]    # AntiDeepfake (MMS-300M), HF 키로 변환됨
 ARTIFACTNET = MODEL_DIR / "artifactnet" / "artifactnet_v94_full.onnx"   # ONNX, CC BY-NC 4.0
 AN_RMS = 0.05              # 조각 RMS 를 이 값으로 맞춘다. 모델이 음량에 극도로 민감하다
 AN_MAX_SEG = 3             # 4초 조각 수 상한 (CPU 비용)
@@ -456,6 +464,9 @@ def predict_presence_windows(model, voice_indices, music_indices, audio):
     voice_w = predictions[:, voice_indices].max(axis=1).astype(np.float32)
     music_w = predictions[:, music_indices].max(axis=1).astype(np.float32)
     predict_presence_windows.last_music_w = music_w          # 음악만 구간 찾기용(아래 music_only_region)
+    from panns_inference import labels as _lab
+    _si = [_lab.index(x) for x in SING_LABELS]
+    predict_presence_windows.last_sing = float(predictions[:, _si].max())
     return (float(voice_w.max()), float(music_w.max()), voice_w)
 
 
@@ -1345,7 +1356,17 @@ class VoicePoolHead:
                                        torch.from_numpy(np.asarray(c["mu"], np.float32)).to(device),
                                        torch.from_numpy(np.asarray(c["sd"], np.float32)).to(device),
                                        float(c.get("ens_w", 1.0))))
+            self.ft = None
+            if ADFT_PATH.exists():
+                from transformers import Wav2Vec2Model
+                st = torch.load(str(ADFT_PATH), map_location="cpu", weights_only=False)
+                fs = Wav2Vec2Model.from_pretrained(str(ANTIDF_DIR), local_files_only=True)
+                fs.load_state_dict(st["ssl"])
+                fh = nn.Linear(int(st["head"]["weight"].shape[1]), 2)
+                fh.load_state_dict(st["head"])
+                self.ft = (fs.to(device).eval(), fh.to(device).eval())
             log(f"음성 헤드 로드 (검증 EER {ck.get('eer'):.4f}, 특징 {self.feat}, "
+                f"미세조정 {'있음' if self.ft else '없음'}, "
                 f"동반 헤드 {len(self.extra)}개"
                 f"{', ad_pool=' + self.ad_pool if self.ad_pool else ''})")
         except Exception:
@@ -1384,8 +1405,11 @@ class VoicePoolHead:
             parts.append(self.antidf.ssl(x).last_hidden_state.mean(dim=1).float())
         return torch.cat(parts, dim=1)
 
-    def fake_windows(self, audio):
-        """창(4.04초)마다 P(가짜). 임베딩을 평균하지 않고 창 단위로 헤드를 통과한다."""
+    def fake_windows(self, audio, use_ft=False):
+        """창(4.04초)마다 P(가짜). 임베딩을 평균하지 않고 창 단위로 헤드를 통과한다.
+
+        use_ft 면 미세조정 AntiDeepfake 의 창 점수와 ADFT_W 비율로 섞는다(노래가 아닌 파일만).
+        """
         if self.model is None:
             return None
         try:
@@ -1405,7 +1429,12 @@ class VoicePoolHead:
                         for m, mu, sd, w in self.extra:
                             p = p + w * torch.softmax(m(((r - mu) / sd).float()), dim=-1)[:, 1]
                             tot += w
-                        out.append((p / tot).cpu().numpy())
+                        p = p / tot
+                        if use_ft and getattr(self, "ft", None):
+                            fs, fh = self.ft
+                            pf = torch.softmax(fh(fs(x).last_hidden_state.mean(dim=1).float()), dim=-1)[:, 1]
+                            p = (1 - ADFT_W) * p + ADFT_W * pf
+                        out.append(p.cpu().numpy())
                     else:
                         z = self._features(x)
                         out.append(torch.softmax(self.model(z.float()), dim=-1)[:, 1].cpu().numpy())
@@ -1546,13 +1575,14 @@ def main():
     mert_music = (MertMusicModel(device)
                   if MUSIC_SOURCE in ("mert", "mert_stem", "mert_stem_an", "mert_ens",
                                       "sonics_ens", "stem_duo") else None)
-    presence_scores, our_music, voice_windows, music_windows = {}, {}, {}, {}
+    presence_scores, our_music, voice_windows, music_windows, sing_scores = {}, {}, {}, {}, {}
     for path in tqdm(audio_files, desc="Presence"):
         audio = load_audio(path)
         _vp, _mp, _vw = predict_presence_windows(panns, voice_idx, music_idx, audio)
         presence_scores[path.stem] = (_vp, _mp)
         voice_windows[path.stem] = _vw
         music_windows[path.stem] = predict_presence_windows.last_music_w
+        sing_scores[path.stem] = predict_presence_windows.last_sing
         if music_model is not None:
             our_music[path.stem] = music_model.music_fake(audio)
     del panns, music_model
@@ -1622,7 +1652,8 @@ def main():
             # 학습한 헤드 + 노래 탐지기. 고정 가중 평균(ANTIDF_ENS_W)을 걷어낸다.
             vp = None
             if voice_pool is not None and VOICE_SEG_AGG == "presence_wmean":
-                sw = voice_pool.fake_windows(voice_audio)
+                sw = voice_pool.fake_windows(voice_audio,
+                                             use_ft=sing_scores.get(path.stem, 1.0) <= SING_TH)
                 pw = voice_windows.get(path.stem)
                 if sw is not None and pw is not None and len(sw) and len(pw):
                     n = min(len(sw), len(pw))       # 분리 후 길이가 몇 샘플 달라질 수 있다
