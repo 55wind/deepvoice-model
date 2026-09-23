@@ -1,0 +1,25 @@
+{
+  "mcpServers": {
+    "serena": {
+      "type": "stdio",
+      "command": "D:/ORCA/tools/uv/bin/serena.exe",
+      "args": [
+        "start-mcp-server",
+        "--context",
+        "claude-code",
+        "--project",
+        "D:/ORCA/Deepvoice_Model"
+      ],
+      "env": {
+        "SERENA_HOME": "D:/ORCA/tools/serena_home",
+        "UVX": "D:/ORCA/tools/uv/bin/uvx.exe",
+        "UV_TOOL_DIR": "D:/ORCA/tools/uv/tools",
+        "UV_TOOL_BIN_DIR": "D:/ORCA/tools/uv/bin",
+        "UV_PYTHON_INSTALL_DIR": "D:/ORCA/tools/uv/python",
+        "UV_CACHE_DIR": "D:/ORCA/tools/uv/cache",
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8"
+      }
+    }
+  }
+}

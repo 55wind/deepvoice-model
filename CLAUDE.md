@@ -21,6 +21,13 @@ DACON 236749 딥보이스 탐지 모델 대회.
 - `submit/script.py`는 self-contained여야 한다. `src/`를 import하지 않는다.
   `src/deepvoice/audio.py`의 디코딩 로직과 중복이 있으니 한쪽을 고치면 다른 쪽도 고칠 것.
 
+## Serena (MCP)
+
+- `.mcp.json`의 `serena` 서버가 심볼 단위 탐색·편집(find_symbol, find_referencing_symbols 등)을 준다.
+- uv와 Serena 설치본은 `D:/ORCA/tools/uv`, 설정·메모리는 `D:/ORCA/tools/serena_home`에 있다.
+  uv 기본값을 그대로 쓰면 C:(AppData, `~/.local/bin`)에 깔린다. 재설치할 때는 `.mcp.json`의
+  `UV_*` 환경변수를 똑같이 걸 것.
+
 ## Skill routing
 
 When the user's request matches an available skill, invoke it via the Skill tool. When in doubt, invoke the skill.
