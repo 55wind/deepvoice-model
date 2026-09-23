@@ -454,7 +454,31 @@ def predict_presence_windows(model, voice_indices, music_indices, audio):
                                          res_type="soxr_hq"))
     predictions, _ = model.inference(np.stack(segments))
     voice_w = predictions[:, voice_indices].max(axis=1).astype(np.float32)
-    return (float(voice_w.max()), float(predictions[:, music_indices].max()), voice_w)
+    music_w = predictions[:, music_indices].max(axis=1).astype(np.float32)
+    predict_presence_windows.last_music_w = music_w          # 음악만 구간 찾기용(아래 music_only_region)
+    return (float(voice_w.max()), float(music_w.max()), voice_w)
+
+
+def music_only_region(audio, voice_w, music_w):
+    """말 없이 음악만 있는 가장 긴 연속 구간의 **원본**. 없거나 파일 전체가 그렇다면 None.
+
+    왜 (2026-09-23): 음악 헤드는 분리된 반주 스템의 가운데 12초를 본다. 말 다음에 음악이
+    나오는 순차 파일이면 그 12초가 말 구간에 걸려, 헤드가 음악이 아니라 **말을 떼어낸 분리
+    찌꺼기**를 본다. r2 에서 진짜 음악 순차 파일 오탐 14.9% -> 5.4%, 음악 EER 0.3025 -> 0.2850,
+    파일 EER 0.1741 -> 0.1724. 파일 전체가 음악만이면 기존 스템이 낫다(원본을 쓰면 악화 실측).
+    """
+    ok = (np.asarray(music_w) > 0.5) & (np.asarray(voice_w) < 0.5)
+    if not ok.any() or ok.all():
+        return None
+    best = cur = 0; bs = -1
+    for j, o in enumerate(ok):
+        cur = cur + 1 if o else 0
+        if cur > best:
+            best, bs = cur, j - cur + 1
+    starts = list(get_segment_starts(np.asarray(audio).size))
+    s0 = starts[bs]
+    e0 = min(np.asarray(audio).size, starts[bs + best - 1] + SEGMENT_SAMPLES)
+    return np.asarray(audio, np.float32)[s0:e0]
 
 
 def predict_presence(model, voice_indices, music_indices, audio):
@@ -1522,12 +1546,13 @@ def main():
     mert_music = (MertMusicModel(device)
                   if MUSIC_SOURCE in ("mert", "mert_stem", "mert_stem_an", "mert_ens",
                                       "sonics_ens", "stem_duo") else None)
-    presence_scores, our_music, voice_windows = {}, {}, {}
+    presence_scores, our_music, voice_windows, music_windows = {}, {}, {}, {}
     for path in tqdm(audio_files, desc="Presence"):
         audio = load_audio(path)
         _vp, _mp, _vw = predict_presence_windows(panns, voice_idx, music_idx, audio)
         presence_scores[path.stem] = (_vp, _mp)
         voice_windows[path.stem] = _vw
+        music_windows[path.stem] = predict_presence_windows.last_music_w
         if music_model is not None:
             our_music[path.stem] = music_model.music_fake(audio)
     del panns, music_model
@@ -1732,6 +1757,10 @@ def main():
             #   음악만 있는 파일에서는 스템 ≈ 혼합음이라 바뀌는 것이 없고,
             #   혼합 파일에서만 보컬이 빠진다 — 정확히 라벨 정의다.
             _src = music_audio if MUSIC_SOURCE in ("mert_stem", "mert_stem_an") else load_audio(path)
+            _reg = music_only_region(load_audio(path), voice_windows[path.stem],
+                                     music_windows[path.stem])
+            if _reg is not None:
+                _src = _reg
             mv = mert_music.music_fake(_src) if mert_music else None
             music_fake = mv if mv is not None else predict_fake(
                 df_model, fake_index, load_audio(path), device, how=FULL_AGG)
