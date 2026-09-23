@@ -156,6 +156,20 @@ pool_train 에 안 쓴 진짜 음악: K-pop 루프 2,857 · FMA 3,049 · MUSAN 2
 파일럿: `build_music_real_items.py --tag real_pilot` (2,000) → `mlay_L_real_pilot` →
 `train_music_layers.py --stage 2 --extra-train mlay_L_real_pilot` 씨드 3개 vs 기존 씨드 3개.
 
+## 3-J. 규칙 변경 — 음성 **가짜 쪽만** 다국어 허용 (2026-09-23, 사용자 승인)
+
+목표 15등(0.85, 당시 X 0.7572 → W 를 39% 줄여야 함). 한 번에 +0.007 이 최대였던 지금 방식으로는
+안 닿는다고 보고하고, 가장 큰 레버로 **음성 가짜 생성기 다양성**을 제안해 승인받았다.
+- 가짜(FS): MLAAD 다국어 허용. 진짜(RS): **한국어만 유지** (넓히려면 다시 물을 것)
+- MLAAD = 54개 언어, 고유 TTS 205종. v1 검증 4종과 **같은 계열 10개(Fish·Higgs·MiniMax·VoxCPM)는
+  모든 언어에서 제외** — v1 을 "처음 보는 생성기 계열" 시험으로 유지하려고.
+- 한국어 12종 제외 후 **187종 × 100개 = 18,887개** (`raw/mlaad/plan_pairs.json`, `fetch_mlaad.py --pairs`)
+- 전 과정 자동: `scratch_scripts/run_ml.sh` (로그 `logs_run_ml.log`)
+  매니페스트 → 캐시 `vml` → 증강(`make_voice_aug.py --fake-manifest`, 진짜 20,908 전부로 균형) → 캐시
+  `vmlaug` → `train_voice_pool.py --tags voice,koreal,vaug,vaug2,vml,vmlaug` 6씨드 → `gate_voice_ens.py`
+- **판정**: Y 음성 앙상블 기준 v1 0.0633 / r2 파일 0.1717. v1 이 **0.03 근처**면 계속, 0.05 위면 접는다.
+- HF 토큰: 사용자 환경변수 `HF_TOKEN`(레지스트리)에만 있다. 저장소·파일에 쓰지 말 것.
+
 ## 4. 다음에 할 일 (추천 순)
 
 1. **음성 헤드에 같은 방식 적용.** `VoicePoolHead` 는 DF-Arena(이미 전 층 주의 결합) +

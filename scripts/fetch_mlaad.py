@@ -53,6 +53,8 @@ def main() -> int:
     ap.add_argument("--per-model", type=int, default=0,
                     help="TTS 모델당 최대 파일 수. 0 이면 전부")
     ap.add_argument("--list-only", action="store_true")
+    ap.add_argument("--pairs", default="",
+                    help="[[언어, 모델], ...] JSON. 주면 --langs 대신 이 목록만 받는다(2026-09-23 가짜 쪽 다국어 확장)")
     a = ap.parse_args()
 
     tok = os.environ.get("HF_TOKEN")
@@ -89,6 +91,12 @@ def main() -> int:
     # 안 끝났다(CPU 6초, 나머지는 네트워크 대기). 디렉터리별 list_repo_tree 는
     # 호출당 1~2초라, 언어 하나에 모델 12개면 13번 호출로 끝난다.
     files = []
+    if a.pairs:
+        import json as _json
+        for lang, m in _json.loads(Path(a.pairs).read_text(encoding="utf-8")):
+            files += [x.path for x in api.list_repo_tree(REPO, f"fake/{lang}/{m}", repo_type="dataset")
+                      if x.__class__.__name__ == "RepoFile"]
+        langs = []
     for lang in langs:
         models = [x.path.split("/")[-1] for x in
                   api.list_repo_tree(REPO, f"fake/{lang}", repo_type="dataset")

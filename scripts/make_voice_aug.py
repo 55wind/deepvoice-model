@@ -30,6 +30,9 @@ def main() -> int:
     ap.add_argument("--real-n", type=int, default=6000, help="증강할 진짜 음성 수")
     ap.add_argument("--seed", type=int, default=20260923)
     ap.add_argument("--out-tag", default="", help="출력 폴더·매니페스트 접미사(기존 것을 덮지 않게)")
+    ap.add_argument("--fake-manifest", default="",
+                    help="가짜를 pool_train 의 한국어 MLAAD 대신 이 매니페스트(path 키)에서 고른다. "
+                         "다국어 가짜 확장용(2026-09-23, 사용자 승인: 가짜 쪽만 다국어)")
     a = ap.parse_args()
     import librosa, soundfile as sf
     spec = importlib.util.spec_from_file_location("tel", ROOT / "scripts" / "make_tel_testset.py")
@@ -40,6 +43,8 @@ def main() -> int:
     for r in rows:
         by.setdefault(r["dataset"], []).append(r["path"])
     fake = [p for d, v in by.items() if d.startswith("mlaad-ko-") for p in v]
+    if a.fake_manifest:
+        fake = [r["path"] for r in json.loads(Path(a.fake_manifest).read_text(encoding="utf-8"))]
     real = by["aihub-counsel-voice"] + by["zeroth-korean"] + by["aihub-korean-speech"]
     music = by["fma-rm"] + by["aihub-kpop-loop"] + by.get("musan-rm", [])
     print(f"가짜 {len(fake):,} · 진짜 {len(real):,} · 음악 {len(music):,}")
