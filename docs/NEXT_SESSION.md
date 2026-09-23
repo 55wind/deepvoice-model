@@ -156,6 +156,12 @@ pool_train 에 안 쓴 진짜 음악: K-pop 루프 2,857 · FMA 3,049 · MUSAN 2
 파일럿: `build_music_real_items.py --tag real_pilot` (2,000) → `mlay_L_real_pilot` →
 `train_music_layers.py --stage 2 --extra-train mlay_L_real_pilot` 씨드 3개 vs 기존 씨드 3개.
 
+## 3-I-2. Y 결과 (2026-09-23 13:11)
+
+`Y_region_v6seed.zip` **0.7564396402** (ADS 0.7305634921) — X 대비 −0.0008, 파일 1개 차이.
+순차 파일 음악 구간 원본(r2 W −0.006 예상) + 음성 증강 6씨드. LB 는 구분 불가.
+**작은 수정(±0.005)은 더 내지 않는다.** 최고는 여전히 X. `submit_hybrid` 는 Y 구조(순차 구간 수정 포함).
+
 ## 3-J. 규칙 변경 — 음성 **가짜 쪽만** 다국어 허용 (2026-09-23, 사용자 승인)
 
 목표 15등(0.85, 당시 X 0.7572 → W 를 39% 줄여야 함). 한 번에 +0.007 이 최대였던 지금 방식으로는
