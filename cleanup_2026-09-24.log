@@ -1,0 +1,45 @@
+11:39:38  삭제  5s  /e/dacon236749_data/packages
+11:39:39  삭제  2s  /e/dacon236749_data/submitted
+11:39:41  삭제  1s  /e/dacon236749_data/feats
+11:50:22  삭제  641s  /e/dacon236749_data/interim
+11:56:59  삭제  397s  /e/dacon236749_data/raw
+11:57:00  삭제  1s  /e/dacon236749_data/models
+11:57:02  삭제  2s  /e/dacon236749_data/hf-cache
+11:57:03  삭제  1s  /e/dacon236749_data/tmp
+11:57:03  삭제  0s  /e/dacon236749_data/download.tar
+11:59:25  삭제  142s  /d/ORCA/Deepvoice_Model/.venv
+11:59:32  삭제  7s  /d/ORCA/Deepvoice_Model/.pip-cache
+11:59:35  삭제  2s  /d/ORCA/Deepvoice_Model/models
+11:59:35  삭제  0s  /d/ORCA/Deepvoice_Model/submit_hybrid/model
+11:59:36  삭제  1s  /d/ORCA/Deepvoice_Model/dist
+11:59:36  삭제  0s  /d/ORCA/Deepvoice_Model/logs
+11:59:36  삭제  0s  /d/ORCA/Deepvoice_Model/vendor
+11:59:36  삭제  0s  /d/ORCA/Deepvoice_Model/tools
+11:59:37  삭제  1s  /e/ORCA/models/hf/hub/datasets--mueller91--MLAAD
+11:59:37  삭제  0s  /e/ORCA/models/hf/hub/datasets--skypro1111--elevenlabs_dataset
+11:59:37  삭제  0s  /e/ORCA/models/hf/hub/.locks/datasets--skypro1111--elevenlabs_dataset
+11:59:37  삭제  0s  /e/ORCA/models/hf/hub/models--adefossez--HTDemucs
+11:59:38  삭제  0s  /e/ORCA/models/hf/hub/.locks/models--adefossez--HTDemucs
+11:59:38  삭제  0s  /e/ORCA/models/hf/hub/models--AI-Music-Detection--ai_music_detection_large_10.24s
+11:59:38  삭제  0s  /e/ORCA/models/hf/hub/.locks/models--AI-Music-Detection--ai_music_detection_large_10.24s
+11:59:39  삭제  0s  /e/ORCA/models/hf/hub/models--AI-Music-Detection--ai_music_detection_large_60s
+11:59:39  삭제  0s  /e/ORCA/models/hf/hub/.locks/models--AI-Music-Detection--ai_music_detection_large_60s
+11:59:39  삭제  0s  /e/ORCA/models/hf/hub/models--awsaf49--sonics-spectttra-alpha-120s
+11:59:41  삭제  2s  /e/ORCA/models/hf/hub/.locks/models--awsaf49--sonics-spectttra-alpha-120s
+11:59:41  삭제  0s  /e/ORCA/models/hf/hub/models--awsaf49--sonics-spectttra-gamma-120s
+11:59:41  삭제  0s  /e/ORCA/models/hf/hub/.locks/models--awsaf49--sonics-spectttra-gamma-120s
+11:59:42  삭제  1s  /e/ORCA/models/hf/hub/models--Gustking--wav2vec2-large-xlsr-deepfake-audio-classification
+11:59:42  삭제  0s  /e/ORCA/models/hf/hub/.locks/models--Gustking--wav2vec2-large-xlsr-deepfake-audio-classification
+11:59:42  삭제  0s  /e/ORCA/models/hf/hub/models--m-a-p--MERT-v1-95M
+11:59:42  삭제  0s  /e/ORCA/models/hf/hub/.locks/models--m-a-p--MERT-v1-95M
+11:59:43  삭제  0s  /e/ORCA/models/hf/hub/models--MelodyMachine--Deepfake-audio-detection-V2
+11:59:43  삭제  0s  /e/ORCA/models/hf/hub/.locks/models--MelodyMachine--Deepfake-audio-detection-V2
+11:59:43  삭제  0s  /e/ORCA/models/hf/hub/models--SpeechAntiSpoofingBenchmarks--AASIST
+11:59:43  삭제  0s  /e/ORCA/models/hf/hub/.locks/models--SpeechAntiSpoofingBenchmarks--AASIST
+11:59:44  삭제  1s  /e/ORCA/models/hf/hub/models--SpeechAntiSpoofingBenchmarks--MMS-300M-AntiDeepfake
+11:59:44  삭제  0s  /e/ORCA/models/hf/hub/.locks/models--SpeechAntiSpoofingBenchmarks--MMS-300M-AntiDeepfake
+루트 logs_* 삭제
+Filesystem      Size  Used Avail Use% Mounted on
+D:              238G  215G   24G  91% /d
+E:              1.9T  1.4T  464G  76% /e
+2026-09-25  삭제  voiceL_mean_candidate_v4.zip (6.27GB), D:/fmc_download/FakeMusicCaps_18k.7z (6.69GB)

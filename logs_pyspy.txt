@@ -1,0 +1,140 @@
+Process 32552: "C:\Users\nthin\AppData\Local\Programs\Python\Python311\python.exe" -u scripts/cache_voice_pool.py --manifest data/external/interim/voice_aug_manifest.json --tag vaug --split train --no-tuned --batch 4
+Python v3.11.8 (C:\Users\nthin\AppData\Local\Programs\Python\Python311\python.exe)
+
+Thread 17068 (idle): "MainThread"
+    forward (df_arena_1b\conformer.py:28)
+        Arguments:
+            self: <Swish at 0x1ac0aae7590>
+            x: <Tensor at 0x1ac25d03d70>
+    _call_impl (torch\nn\modules\module.py:1762)
+        Arguments:
+            self: <cell at 0x1ac29c73c10>
+        Locals:
+            args: <cell at 0x1ac29c73be0>
+            kwargs: <cell at 0x1ac29c73bb0>
+    _wrapped_call_impl (torch\nn\modules\module.py:1751)
+        Arguments:
+            self: <Swish at 0x1ac0aae7590>
+        Locals:
+            args: (<Tensor at 0x1ac25d03d70>)
+            kwargs: {}
+    forward (torch\nn\modules\container.py:240)
+        Arguments:
+            self: <Sequential at 0x1ac2b96f6d0>
+            input: <Tensor at 0x1ac25d03d70>
+        Locals:
+            module: <Swish at 0x1ac0aae7590>
+    _call_impl (torch\nn\modules\module.py:1762)
+        Arguments:
+            self: <cell at 0x1ac29c739d0>
+        Locals:
+            args: <cell at 0x1ac29c73880>
+            kwargs: <cell at 0x1ac29c73850>
+    _wrapped_call_impl (torch\nn\modules\module.py:1751)
+        Arguments:
+            self: <Sequential at 0x1ac2b96f6d0>
+        Locals:
+            args: (<Tensor at 0x1ac25cb6cf0>)
+            kwargs: {}
+    forward (df_arena_1b\conformer.py:169)
+        Arguments:
+            self: <ConformerConvModule at 0x1ac2b96f550>
+            x: <Tensor at 0x1ac25cb6cf0>
+    _call_impl (torch\nn\modules\module.py:1762)
+        Arguments:
+            self: <cell at 0x1ac29c73310>
+        Locals:
+            args: <cell at 0x1ac29c73ac0>
+            kwargs: <cell at 0x1ac29c73910>
+    _wrapped_call_impl (torch\nn\modules\module.py:1751)
+        Arguments:
+            self: <ConformerConvModule at 0x1ac2b96f550>
+        Locals:
+            args: (<Tensor at 0x1ac25cb6cf0>)
+            kwargs: {}
+    forward (df_arena_1b\conformer.py:204)
+        Arguments:
+            self: <ConformerBlock at 0x1ac2b9c8290>
+            x: <Tensor at 0x1ac25cb6cf0>
+            mask: None
+        Locals:
+            attn_x: <Tensor at 0x1ac25d7deb0>
+            attn_weight: <Tensor at 0x1ac25d7cd70>
+    _call_impl (torch\nn\modules\module.py:1762)
+        Arguments:
+            self: <cell at 0x1ac29c73790>
+        Locals:
+            args: <cell at 0x1ac29c73550>
+            kwargs: <cell at 0x1ac29c73700>
+    _wrapped_call_impl (torch\nn\modules\module.py:1751)
+        Arguments:
+            self: <ConformerBlock at 0x1ac2b9c8290>
+        Locals:
+            args: (<Tensor at 0x1ac25cb6bd0>)
+            kwargs: {}
+    forward (df_arena_1b\conformer.py:279)
+        Arguments:
+            self: <cell at 0x1ac29c5fee0>
+            x: <cell at 0x1ac29c5f700>
+        Locals:
+            list_attn_weight: [<Tensor at 0x1ac25d7c2f0>, <Tensor at 0x1ac25d7e450>]
+            layer: <ConformerBlock at 0x1ac2b9c8290>
+            attn_weight: <Tensor at 0x1ac25d7e450>
+    _call_impl (torch\nn\modules\module.py:1762)
+        Arguments:
+            self: <cell at 0x1ac29c132b0>
+        Locals:
+            args: <cell at 0x1ac25d39e40>
+            kwargs: <cell at 0x1ac29c443a0>
+    _wrapped_call_impl (torch\nn\modules\module.py:1751)
+        Arguments:
+            self: <FinalConformer at 0x1ac0ce5bf10>
+        Locals:
+            args: (<Tensor at 0x1ac25d03cb0>)
+            kwargs: {}
+    _conformer_prob (script.py:1248)
+        Arguments:
+            mod: {"first_bn": <BatchNorm2d at 0x1ac0ce5bc50>, "selu": <SELU at 0x1ac63ed5990>, ...}
+            feat: <Tensor at 0x1ac25d7e630>
+            fake_index: 0
+        Locals:
+            x: <Tensor at 0x1ac25d03cb0>
+    main (cache_voice_pool.py:176)
+        Locals:
+            ap: <ArgumentParser at 0x1ac2f240750>
+            torch: <module at 0x1ac4f1f3600>
+            dev: <torch.device at 0x1ac5af65c10>
+            src: <WindowsPath at 0x1ac5ac8f100>
+            rows: [{"path": "voice_aug/000000.flac", "dataset": "aug-fake", "role": "FS", "how": "partial+concurrent+tel+mp3", ...}, ...]
+            out_dir: <WindowsPath at 0x1ac5ac53400>
+            t0: 1790096735.4018211
+            df: <DF_Arena_1B_Antispoofing at 0x1ac63e36c10>
+            fake_index: 0
+            antidf: <AntiDeepfakeModel at 0x1ac63ca6f10>
+            tuned: None
+            bb: <DF_Arena_1B at 0x1ac63e35490>
+            bm: {"first_bn": <BatchNorm2d at 0x1ac0ce5bc50>, "selu": <SELU at 0x1ac63ed5990>, ...}
+            tm: None
+            n: 17697
+            emb_df: <numpy.ndarray at 0x1ac25d03b70>
+            emb_ad: <numpy.ndarray at 0x1ac25d7d9b0>
+            t1: 1790096946.6292121
+            i: 17314
+            r: {"path": "voice_aug/017314.flac", "dataset": "aug-real", "role": "RS", "how": "sequential+tel", ...}
+            starts: [0, 64600, 129200, 193800, 258400, 323000]
+            segs: <numpy.ndarray at 0x1ac25d7e4f0>
+            dfp: []
+            adp: []
+            tnp: []
+            fdf: []
+            fad: []
+            k: 0
+            x: <Tensor at 0x1ac25d7daf0>
+            xi: <Tensor at 0x1ac25d7daf0>
+            feat: <Tensor at 0x1ac25d7e630>
+            h: <Tensor at 0x1ac25d7e2d0>
+            p: <Tensor at 0x1ac25d7d3d0>
+            vdf: <numpy.ndarray at 0x1ac25d7c6f0>
+            vad: <numpy.ndarray at 0x1ac25d7d1d0>
+            el: 4711.274823665619
+    <module> (cache_voice_pool.py:237)
